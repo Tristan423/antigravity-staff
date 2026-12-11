@@ -1,0 +1,62 @@
+name: Build and Test SimCity Auto
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  python-brain-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python-brain
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run pytest
+        run: pytest -v
+
+  android-agent-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Run Android unit tests
+        working-directory: android-agent
+        run: gradle :app:testDebugUnitTest
+
+      - name: Assemble Debug APK
+        working-directory: android-agent
+        run: gradle :app:assembleDebug
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: simcity-agent-debug-${{ github.run_number }}
+          path: android-agent/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
+          if-no-files-found: error

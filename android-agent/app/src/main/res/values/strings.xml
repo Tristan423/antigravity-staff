@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SimCity Agent</string>
+    <string name="accessibility_service_label">SimCity Agent Gesture Service</string>
+    <string name="accessibility_service_description">Executes low-power automation gestures for SimCity BuildIt.</string>
+    <string name="phase1_placeholder_text">SimCity Agent — Phase 1 Scaffold</string>
+</resources>
