@@ -1,9 +1,9 @@
-# HANDOFF — Phase 2（安卓端核心采集与手势闭环）
+# HANDOFF — Phase 3（端云 `POST /v1/agent/tick` 全链路联调）
 
-- **分支 / Commit**：`phase2/capture-gesture-loop` @ `5567eaf`（基于已合入 PR #1 的 `main`）
-- **单测结果**：`android-agent` `gradle :app:testDebugUnitTest` 通过（CI 23s，含 `BezierGestureMathTest` 11 项 + `ProtocolModelsTest` 7 项）；`python-brain` `pytest -v` 46 passed（本地 1.19s / CI 0.44s）
-- **核心交付**：完成 Android 14+ 合规的 `CaptureForegroundService` 与 `FrameCapturer`（`startForeground`→`getMediaProjection`、`registerCallback`→`createVirtualDisplay`、单次 Token 复用含横竖屏就地 `resize`、`rowStride` 裁剪与 `finally` `image.close()`）、`AgentAccessibilityService` 与 `BezierGestureExecutor`（`[0.005, 0.995]` 钳位、高斯微扰 `TAP`、三阶段 `continueStroke` 贝塞尔拖拽）、`AgentPrefs` 及 `MainActivity`（URL/Token 持久化、权限引导与“本地 5 秒延迟拖拽测试”）。
-- **相对 SPEC 微调**：基线零偏离；`MainActivity` 采用 `CoroutineScope` 管理 UI 监听未新增额外依赖；5 秒本地自测放入应用级 `LocalSelfTestRunner` 避免切入游戏后被 Activity 后台取消，并支持横竖屏切换时通过 `VirtualDisplay.resize` 复用单次投影会话。
-- **GitHub Actions 状态**：Run `48791116911` 双 Job 全绿（`python-brain-test` 19s、`android-agent-build` 59s），产物 `simcity-agent-debug-5`（`app-debug.apk`，4,081,616 bytes）已上传。
-- **验收链接**：https://github.com/Tristan423/antigravity-staff/actions/runs/48791116911
-- **阻塞项 / 下一步**：无阻塞；等待真机下载安装 `app-debug.apk` 验证录屏截屏与 5 秒延迟贝塞尔拖拽后，再进入 Phase 3。
+- **分支 / Commit**：`phase3/tick-e2e-integration` @ `671bad3`（基于已合入 PR #2 的 `main`）
+- **单测结果**：`python-brain` `pytest -v` 61 passed（本地 2.43s / CI Python 3.11 0.70s，覆盖协议、SQLite、`StateMachine`、OpenCV 匹配与 `/v1/agent/tick` 鉴权/幂等）；`android-agent` `gradle :app:testDebugUnitTest` 通过（CI 27s，22 项 JVM 单测：`AgentLoopLogicTest` 4 + `BezierGestureMathTest` 11 + `ProtocolModelsTest` 7）
+- **核心交付**：Android 端完成 `ApiClient.kt`（OkHttp multipart + Bearer + 10s/15s/20s 超时）、`AgentLoopController.kt`（Section 5.1 状态机、2s→30s 指数退避、401/403 立即停机、批中断与 `Dispatchers.IO` 隔离）及 `MainActivity.kt` 远端循环启停控制；Python 端完成 `config.py`、Bearer 鉴权中间件与 `POST /v1/agent/tick`（`seq_id` 重复/回退返回 `WAIT(1500)`）、`state_store.py`、`template_matcher.py`、`vlm_fallback.py` Stub 及 `state_machine.py` + `simcity_actions.py`（P0–P4 与连续 `>= 3` 轮 `UNKNOWN` 死锁保护）。
+- **相对 SPEC 微调**：基线零偏离；`AndroidManifest.xml` 增加 `usesCleartextTraffic="true"` 便于本地/局域网 HTTP 联调；`POST /v1/agent/tick` 兼容 `meta` 表单文本与文件上传两种 multipart 编码，且 `API_TOKEN` 未配置时对 `/v1/*` 默认 fail-closed 返回 401。
+- **GitHub Actions 状态**：Run `48795763706` 双 Job 全绿（`python-brain-test` 18s、`android-agent-build` 1m0s），产物 `simcity-agent-debug-9`（`app-debug.apk`，4,111,489 bytes）已上传。
+- **验收链接**：https://github.com/Tristan423/antigravity-staff/actions/runs/48795763706
+- **阻塞项 / 下一步**：无阻塞；等待确认 CI 绿灯与联调验收后，再进入 Phase 4。
