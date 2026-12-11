@@ -3,5 +3,15 @@
     <string name="app_name">SimCity Agent</string>
     <string name="accessibility_service_label">SimCity Agent Gesture Service</string>
     <string name="accessibility_service_description">Executes low-power automation gestures for SimCity BuildIt.</string>
-    <string name="phase1_placeholder_text">SimCity Agent — Phase 1 Scaffold</string>
+    <string name="capture_notif_channel_name">Screen Capture Service</string>
+    <string name="capture_notif_channel_desc">Keeps on-demand MediaProjection capture alive during automation.</string>
+    <string name="capture_notif_running">MediaProjection capture active</string>
+    <string name="btn_open_accessibility">打开无障碍设置</string>
+    <string name="btn_request_notification">授予通知权限 (Android 13+)</string>
+    <string name="btn_start_capture">授权并启动录屏服务</string>
+    <string name="btn_stop_capture">停止录屏服务</string>
+    <string name="btn_save_config">保存后端配置</string>
+    <string name="btn_local_drag_test">本地 5 秒延迟拖拽测试</string>
+    <string name="hint_server_url">后端地址（例：https://your-brain.example.com）</string>
+    <string name="hint_api_token">API Bearer Token（仅本地保存）</string>
 </resources>
