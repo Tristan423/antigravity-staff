@@ -7,6 +7,7 @@ import com.simcity.agent.capture.CaptureForegroundService
 import com.simcity.agent.capture.FrameCapturer
 import com.simcity.agent.config.AgentPrefs
 import com.simcity.agent.gesture.AgentAccessibilityService
+import com.simcity.agent.overlay.OledShieldOverlay
 import com.simcity.agent.protocol.ActionExecutionStatus
 import com.simcity.agent.protocol.AgentAction
 import com.simcity.agent.protocol.CaptureOptions
@@ -171,6 +172,7 @@ object AgentLoopController {
         loopJob = null
         job?.cancel()
         CaptureForegroundService.onProjectionStoppedListener = null
+        scope.launch { OledShieldOverlay.hide() }
         val prev = _snapshot.value
         _snapshot.value = prev.copy(
             state = AgentLoopState.IDLE,
@@ -185,6 +187,7 @@ object AgentLoopController {
         apiToken: String,
         deviceId: String,
     ) {
+        val prefs = AgentPrefs(appContext)
         var seqId = 0L
         var consecutiveFailures = 0
         var captureOptions = CaptureOptions()
@@ -222,7 +225,16 @@ object AgentLoopController {
                     return
                 }
 
-                // 2. CAPTURING (runs on Dispatchers.IO inside FrameCapturer)
+                // Sync optional OLED burn-in shield (never requests overlay permission when disabled).
+                if (prefs.oledShieldEnabled && OledShieldOverlay.canDrawOverlay(appContext)) {
+                    if (!OledShieldOverlay.isShowing) {
+                        OledShieldOverlay.show(appContext)
+                    }
+                } else if (OledShieldOverlay.isShowing) {
+                    OledShieldOverlay.hide()
+                }
+
+                // 2. CAPTURING (OLED shield avoidance -> delay(60ms) -> captureWebP on Dispatchers.IO -> restore)
                 seqId += 1L
                 updateSnapshot(
                     state = AgentLoopState.CAPTURING,
@@ -232,7 +244,9 @@ object AgentLoopController {
                     consecutiveFailures = consecutiveFailures,
                     message = "按需抓取单帧 WebP (seq=$seqId)...",
                 )
-                val frame = CaptureForegroundService.captureWebP(captureOptions)
+                val frame = OledShieldOverlay.withCaptureAvoidance {
+                    CaptureForegroundService.captureWebP(captureOptions)
+                }
                 val display = FrameCapturer.readDisplaySnapshot(appContext)
                 val screenInfo = if (frame != null) {
                     ScreenInfo(
@@ -439,6 +453,7 @@ object AgentLoopController {
             )
             CaptureForegroundService.updateStatusNotification(msg)
         } finally {
+            OledShieldOverlay.hide()
             if (loopJob?.isActive != true) {
                 CaptureForegroundService.onProjectionStoppedListener = null
             }

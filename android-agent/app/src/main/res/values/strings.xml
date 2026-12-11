@@ -10,6 +10,8 @@
     <string name="btn_request_notification">授予通知权限 (Android 13+)</string>
     <string name="btn_start_capture">授权并启动录屏服务</string>
     <string name="btn_stop_capture">停止录屏服务</string>
+    <string name="btn_open_overlay_settings">打开悬浮窗权限设置（可选）</string>
+    <string name="label_oled_shield_toggle">启用 OLED 全黑防烧屏浮层（可选，运行循环时生效）</string>
     <string name="btn_save_config">保存后端配置</string>
     <string name="btn_start_remote_loop">启动远端自动化循环</string>
     <string name="btn_stop_remote_loop">停止远端自动化循环</string>

@@ -28,3 +28,10 @@ class Settings(BaseSettings):
     unknown_deadlock_threshold: int = Field(default=3, ge=1)
     daily_bonus_interval_sec: int = Field(default=86_400, gt=0)
     default_production_duration_sec: int = Field(default=180, gt=0)
+
+    # Optional OpenAI-compatible VLM fallback settings (disabled unless both URL and key are set).
+    vlm_api_base_url: str = Field(default="")
+    vlm_api_key: str = Field(default="")
+    vlm_model: str = Field(default="gpt-4o-mini")
+    vlm_timeout_sec: float = Field(default=10.0, gt=0.0)
+    vlm_min_interval_sec: float = Field(default=60.0, ge=0.0)

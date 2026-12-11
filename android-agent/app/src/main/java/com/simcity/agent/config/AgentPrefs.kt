@@ -46,11 +46,18 @@ class AgentPrefs(context: Context) {
             prefs.edit().putString(KEY_LAST_SELF_TEST, value).apply()
         }
 
+    var oledShieldEnabled: Boolean
+        get() = prefs.getBoolean(KEY_OLED_SHIELD_ENABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_OLED_SHIELD_ENABLED, value).apply()
+        }
+
     companion object {
         private const val PREFS_NAME = "simcity_agent_prefs"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_API_TOKEN = "api_token"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_LAST_SELF_TEST = "last_self_test"
+        private const val KEY_OLED_SHIELD_ENABLED = "oled_shield_enabled"
     }
 }
