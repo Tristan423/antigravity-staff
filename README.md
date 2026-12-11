@@ -66,6 +66,27 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 >
 > **安全说明**：`android-agent` 的正式构建（`app/src/main/res/xml/network_security_config.xml`）强制禁用公网明文 HTTP，仅 `debug` 构建（`app/src/debug/res/xml/network_security_config.xml`）放行明文以方便局域网 / Tailscale 联调。公网移动网络挂机务必使用 HTTPS，避免明文泄露 Bearer Token。
 
+### 3.3 更换 VPS 一键部署与迁移（Debian 12+）
+
+仓库提供幂等脚本 [`python-brain/scripts/deploy_vps.sh`](python-brain/scripts/deploy_vps.sh)，自动安装系统依赖与 Caddy、配置 `127.0.0.1:8000` 的 `simcity-brain.service`，并以默认 `HTTPS_PORT=8443` + 严格路径白名单（仅放行 `GET/HEAD /health` 与 `POST /v1/agent/tick`，其余 `abort`）暴露 HTTPS。
+
+```bash
+# 1) 全新部署（自动探测公网 IPv4 拼装 *.sslip.io 域名，并生成随机 API_TOKEN）
+./python-brain/scripts/deploy_vps.sh
+
+# 2) 更换 VPS 并复用旧 API_TOKEN（免改手机端 Token，可按需覆盖 DOMAIN / HTTPS_PORT / DATA_DIR）
+API_TOKEN="<your-existing-token>" HTTPS_PORT=8443 ./python-brain/scripts/deploy_vps.sh
+# 若公网 IP 探测受限，可手动指定域名：
+# DOMAIN="brain.example.com" API_TOKEN="<your-existing-token>" ./python-brain/scripts/deploy_vps.sh
+
+# 3) 可选：迁移旧 VPS 的 SQLite 状态库 state.db（保留建筑倒计时与每日奖励冷却）
+# 在旧 VPS 停服后拷出，再传至新 VPS 的 $DATA_DIR（默认 /root/simcity-data 或 $HOME/simcity-data）：
+scp <old-vps-host>:/root/simcity-data/state.db /root/simcity-data/state.db
+sudo systemctl restart simcity-brain
+```
+
+> 重复执行脚本时，若 `python-brain/.env` 已存在则默认保留原有配置不覆盖；已有非空 `/etc/caddy/Caddyfile` 会在写入前自动备份为带时间戳的 `.bak` 文件。请确保 VPS 防火墙放行 TCP `80`（ACME 自动签发证书）与 `${HTTPS_PORT}`（默认 `8443`）。
+
 ## 4. Android 实机权限开启清单（含 Android 14+ 关键项）
 
 1. **解锁“受限设置”（Android 13 / 14+ 侧载 APK 必做）**：
