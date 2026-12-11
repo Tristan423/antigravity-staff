@@ -1,0 +1,74 @@
+{
+  "schema_version": "1.0",
+  "reference_resolution": {
+    "width": 720,
+    "height": 324,
+    "orientation": "landscape"
+  },
+  "templates": [
+    {
+      "name": "network_retry",
+      "file": "network_retry.png",
+      "threshold": 0.85,
+      "roi": [0.25, 0.35, 0.75, 0.75],
+      "priority": "P0",
+      "description": "断网重连弹窗的重试按钮模板（命中后下发 TAP 重试）"
+    },
+    {
+      "name": "close_x",
+      "file": "close_x.png",
+      "threshold": 0.85,
+      "roi": [0.70, 0.02, 0.99, 0.30],
+      "priority": "P1",
+      "description": "限时礼包或活动弹窗右上角关闭叉号（命中后下发 TAP 关闭）"
+    },
+    {
+      "name": "daily_bonus",
+      "file": "daily_bonus.png",
+      "threshold": 0.85,
+      "roi": null,
+      "priority": "P2",
+      "description": "每日奖励/签到宝箱图标（结合 SQLite 24h 倒计时触发领取）"
+    },
+    {
+      "name": "tax_bubble",
+      "file": "tax_bubble.png",
+      "threshold": 0.85,
+      "roi": null,
+      "priority": "P2",
+      "description": "主城市政厅税收气泡图标"
+    },
+    {
+      "name": "production_panel",
+      "file": "production_panel.png",
+      "threshold": 0.82,
+      "roi": [0.0, 0.50, 1.0, 1.0],
+      "priority": "P3",
+      "description": "工厂或商店 2D 生产面板底部特征标识"
+    },
+    {
+      "name": "free_slot",
+      "file": "free_slot.png",
+      "threshold": 0.82,
+      "roi": [0.15, 0.25, 0.85, 0.65],
+      "priority": "P3",
+      "description": "生产面板空闲队列槽位（作为 BEZIER_DRAG 终点）"
+    },
+    {
+      "name": "prod_item",
+      "file": "prod_item.png",
+      "threshold": 0.82,
+      "roi": [0.05, 0.60, 0.95, 0.98],
+      "priority": "P3",
+      "description": "待排产原料或商品图标（作为 BEZIER_DRAG 起点）"
+    },
+    {
+      "name": "next_arrow",
+      "file": "next_arrow.png",
+      "threshold": 0.85,
+      "roi": [0.65, 0.02, 0.98, 0.28],
+      "priority": "P3",
+      "description": "生产面板顶部右侧切换箭头（>），用于 2D 遍历同类建筑"
+    }
+  ]
+}

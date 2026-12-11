@@ -1,36 +1,107 @@
 # SimCity Auto (`antigravity-staff`)
 
-SimCity BuildIt 端云分离低功耗自动化框架（薄 Android APK 终端 + FastAPI Python 大脑）。完整工程规范以根目录 [`SPEC.md`](SPEC.md) 为唯一事实来源。
+面向安卓端《模拟城市：我是市长》（SimCity BuildIt）的端云分离、低功耗自动化框架（薄 Android APK 执行端 + FastAPI Python 决策大脑）。工程规范以根目录 [`SPEC.md`](SPEC.md) 为唯一事实来源。
 
-## 目录结构
+## 1. Monorepo 目录结构
 
-- `android-agent/`：Kotlin 薄壳执行终端（Gradle Kotlin DSL，MinSDK 26 / TargetSDK 35）
-- `python-brain/`：FastAPI 决策与状态服务（Python 3.11+，Pydantic v2）
-- `.github/workflows/build-apk.yml`：Python 单测与 Android Debug APK 自动编译流水线
+- `android-agent/`：Kotlin 薄壳执行终端（Gradle 8.9 / AGP 8.7.3 / Kotlin 2.0.21，MinSDK 26 / TargetSDK 35）
+  - Android 14+ 合规 `MediaProjection` 按需单帧 WebP 采集（复用单次 Token，支持横竖屏就地 `resize`）
+  - API 26+ `continueStroke` 三阶段贝塞尔拖拽与归一化坐标映射
+  - 状态机循环（指数退避、HTTP 401/403 立即停机）、离线 5 秒延迟自测与可选 OLED 纯黑防烧屏浮层
+- `python-brain/`：FastAPI 决策与状态服务（Python 3.11+，Pydantic v2 + SQLite + OpenCV）
+  - `GET /health`、`POST /v1/agent/tick`（Bearer 鉴权、`seq_id` 幂等保护）
+  - P0–P4 决策优先级树、连续未知死锁保护、可配置 OpenAI 兼容 VLM 兜底适配器与 `templates.json` 模板清单加载
+- `.github/workflows/build-apk.yml`：Python 单测与 Android 单测 / Debug APK 自动构建流水线
 
-## 本地快速验证（Phase 1）
-
-### `python-brain`
+## 2. 本地验证
 
 ```bash
+# 1) Python 服务端单测
 cd python-brain
 pip install -e ".[dev]"
 pytest -v
-```
 
-### `android-agent`
-
-```bash
-cd android-agent
+# 2) Android 端单测与 Debug APK 编译
+cd ../android-agent
 gradle :app:testDebugUnitTest
 gradle :app:assembleDebug
+# 产物路径：android-agent/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-产物输出路径：`android-agent/app/build/outputs/apk/debug/app-debug.apk`（也可直接在 GitHub Actions 产物中下载）。
+## 3. Linux VPS 部署 `python-brain` 指南
 
-## 实机权限说明（后续 Phase 2 联调）
+### 3.1 安装与环境变量配置
 
-1. **无障碍服务**：系统设置 → 无障碍 → 开启 `SimCity Agent Gesture Service`（用于注入归一化坐标手势）。
-2. **屏幕录制授权**：运行时授权 `MediaProjection` 前台服务（Android 14+ 需先启前台服务再获取投影）。
-3. **通知权限**：Android 13+ 授予通知权限以保持前台服务状态可见。
-4. **悬浮窗权限（可选）**：仅启用 OLED 全黑防烧屏浮层时授予 `SYSTEM_ALERT_WINDOW`。
+```bash
+cd python-brain
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install .
+
+cp .env.example .env
+# 生成强随机 Bearer Token（切勿将真实 .env、Token 或服务器 IP 提交至仓库）
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+编辑 `python-brain/.env`：
+
+| 变量名 | 必填 | 说明 |
+| :--- | :--- | :--- |
+| `API_TOKEN` | 是 | 所有 `/v1/*` 接口的 `Authorization: Bearer` 鉴权密钥；留空时服务端默认拒绝 `/v1/*`（HTTP 401） |
+| `DB_PATH` | 否 | SQLite 路径，默认 `./data/simcity_brain.sqlite3` |
+| `TEMPLATES_DIR` | 否 | UI 模板目录，默认 `./assets/templates` |
+| `HOST` / `PORT` | 否 | 建议仅监听 `127.0.0.1:8000`，由反向代理对外暴露 HTTPS |
+| `VLM_API_BASE_URL` / `VLM_API_KEY` | 否 | 可选 OpenAI 兼容多模态兜底接口（连续 `>= 3` 轮 `UNKNOWN` 时触发）；任一留空时保持安全 `NoopVlmFallback` 不外发请求 |
+| `VLM_MODEL` / `VLM_TIMEOUT_SEC` / `VLM_MIN_INTERVAL_SEC` | 否 | 默认 `gpt-4o-mini` / `10.0`s / `60.0`s 每设备限流 |
+
+### 3.2 启动服务与 HTTPS 建议
+
+```bash
+# 监听本机回环端口
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+> 建议搭配 `systemd` 保活，并使用 **Caddy** 或 **Nginx + Let's Encrypt** 终止 TLS（443 → `127.0.0.1:8000`）。
+>
+> **安全说明**：`android-agent` 的正式构建（`app/src/main/res/xml/network_security_config.xml`）强制禁用公网明文 HTTP，仅 `debug` 构建（`app/src/debug/res/xml/network_security_config.xml`）放行明文以方便局域网 / Tailscale 联调。公网移动网络挂机务必使用 HTTPS，避免明文泄露 Bearer Token。
+
+## 4. Android 实机权限开启清单（含 Android 14+ 关键项）
+
+1. **解锁“受限设置”（Android 13 / 14+ 侧载 APK 必做）**：
+   - 安装 `app-debug.apk` 后，若系统设置中无障碍开关呈灰色并提示“受限设置”，进入 **设置 → 应用 → SimCity Agent → 右上角 `⋮` 菜单 → 允许受限设置**（验证锁屏密码），再返回无障碍开启。
+2. **无障碍服务（必需）**：
+   - **设置 → 无障碍 → 已下载的应用 → 开启 `SimCity Agent Gesture Service`**（仅监听 `typeWindowStateChanged` 并用于注入归一化手势）。
+3. **通知权限（Android 13+ 建议）**：
+   - 在 App 内点击“授予通知权限”，确保前台服务与状态机提示正常显示。
+4. **屏幕录制授权（必需，Android 14+ 避坑）**：
+   - 点击“授权并启动录屏服务”后，在系统弹窗中务必选择 **“整个屏幕（Entire screen）”**，切勿选择“单个应用”，否则切入游戏后无法采集游戏画面。
+   - 授权期间单次 Token 长期复用；若锁屏或系统通知栏手动中止录屏，App 会自动停止循环，重新点击授权即可恢复。
+5. **悬浮窗权限与 OLED 防烧屏浮层（可选）**：
+   - 仅当需要开启 **“启用 OLED 全黑防烧屏浮层”** 时，才需点击“打开悬浮窗权限设置”授予 `SYSTEM_ALERT_WINDOW`。
+   - 保持该开关关闭时，App 绝不强制索要悬浮窗权限；开启后抓帧前自动主线程隐藏浮层并等待 `60ms` 避让，抓帧结束在 `finally` 中立即恢复。
+6. **电池优化白名单（长时挂机建议）**：
+   - **设置 → 应用 → SimCity Agent → 电池 → 不受限制**，防止息屏或移动网络切换时被系统后台查杀。
+
+## 5. `assets/templates/` 截图采集与命名规范
+
+### 5.1 基准分辨率与采集方法
+
+1. 在真机上开启录屏服务，切入《模拟城市：我是市长》（横屏），点击 App 内的 **“本地 5 秒延迟拖拽测试”** 或从 `Android/data/com.simcity.agent/files/captures/selftest_*.webp` 导出实机按需采帧原图（默认长边 `<= 720px`，典型横屏分辨率为 `720x324`）。
+2. **务必直接基于 720p 采帧图裁切 UI 图标模板**（存为 `.png`），不要从 1080p/2K 原始系统截屏直接裁切，避免模板与运行帧尺度不一致导致匹配得分偏低。
+3. 将裁切好的模板图片放入 `python-brain/assets/templates/`，并在 [`python-brain/assets/templates/templates.json`](python-brain/assets/templates/templates.json) 中核对文件名、阈值与可选归一化 `roi: [x1, y1, x2, y2]`。
+
+### 5.2 标准模板名称与优先级映射
+
+| 模板 `name` | 默认文件名 | 优先级 | 建议 `roi` | 用途 |
+| :--- | :--- | :--- | :--- | :--- |
+| `network_retry` | `network_retry.png` | P0 | `[0.25, 0.35, 0.75, 0.75]` | 断网重连弹窗重试按钮 |
+| `close_x` | `close_x.png` | P1 | `[0.70, 0.02, 0.99, 0.30]` | 限时礼包/活动弹窗右上角关闭叉号 |
+| `daily_bonus` | `daily_bonus.png` | P2 | `null` | 每日奖励/宝箱图标（配合 SQLite 24h 冷却） |
+| `tax_bubble` | `tax_bubble.png` | P2 | `null` | 主城市政厅税收气泡 |
+| `production_panel` | `production_panel.png` | P3 | `[0.0, 0.50, 1.0, 1.0]` | 工厂/商店 2D 生产面板底部特征 |
+| `free_slot` | `free_slot.png` | P3 | `[0.15, 0.25, 0.85, 0.65]` | 生产队列空闲槽位（拖拽落点） |
+| `prod_item` | `prod_item.png` | P3 | `[0.05, 0.60, 0.95, 0.98]` | 货架待排产原料/商品（拖拽起点） |
+| `next_arrow` | `next_arrow.png` | P3 | `[0.65, 0.02, 0.98, 0.28]` | 顶部右侧切换箭头（`>`，2D 遍历同类建筑） |
+
+> 若某模板图片尚未采集，启动时 `TemplateMatcher` 会安全跳过缺失文件并记录在 `missing_files` 中，不会影响服务启动。

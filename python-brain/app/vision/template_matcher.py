@@ -1,14 +1,67 @@
-"""OpenCV template matching framework with normalized [0.0, 1.0] coordinate output."""
+"""OpenCV template matching framework with templates.json manifest loading and normalized coordinates."""
 
 from __future__ import annotations
 
 import io
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 import cv2
 import numpy as np
 from PIL import Image
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+from app.schemas import NormalizedRoi
+
+logger = logging.getLogger(__name__)
+
+MANIFEST_FILENAME = "templates.json"
+
+
+class ReferenceResolution(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    width: int = Field(..., gt=0)
+    height: int = Field(..., gt=0)
+    orientation: Literal["landscape", "portrait"] = "landscape"
+
+
+class TemplateManifestEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., min_length=1)
+    file: str = Field(..., min_length=1)
+    threshold: float = Field(default=0.85, ge=0.0, le=1.0, allow_inf_nan=False)
+    roi: NormalizedRoi | None = None
+    priority: str | None = None
+    description: str = ""
+    enabled: bool = True
+
+    @field_validator("name", "file")
+    @classmethod
+    def _validate_non_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("field must not be blank")
+        return value.strip()
+
+    @field_validator("roi")
+    @classmethod
+    def _validate_roi(cls, value: NormalizedRoi | None) -> NormalizedRoi | None:
+        if value is not None:
+            x1, y1, x2, y2 = value
+            if not (x1 < x2 and y1 < y2):
+                raise ValueError("roi must satisfy x1 < x2 and y1 < y2")
+        return value
+
+
+class TemplateManifest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["1.0"] = "1.0"
+    reference_resolution: ReferenceResolution | None = None
+    templates: list[TemplateManifestEntry] = Field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -17,6 +70,7 @@ class TemplateSpec:
     image_gray: np.ndarray
     threshold: float = 0.85
     roi: tuple[float, float, float, float] | None = None
+    description: str = ""
 
 
 @dataclass(frozen=True)
@@ -67,12 +121,14 @@ def decode_image_bytes(frame_bytes: bytes) -> np.ndarray | None:
 
 
 class TemplateMatcher:
-    """Multi-template OpenCV matcher producing normalized coordinates relative to the frame."""
+    """Multi-template OpenCV matcher with manifest loading and safe empty-dir degradation."""
 
     SUPPORTED_EXTS = {".png", ".webp", ".jpg", ".jpeg"}
 
     def __init__(self, templates_dir: str | Path | None = None) -> None:
         self._templates: dict[str, TemplateSpec] = {}
+        self._missing_files: list[str] = []
+        self._manifest: TemplateManifest | None = None
         if templates_dir is not None:
             self.load_templates_from_dir(Path(templates_dir))
 
@@ -80,12 +136,24 @@ class TemplateMatcher:
     def template_names(self) -> list[str]:
         return sorted(self._templates.keys())
 
+    @property
+    def missing_files(self) -> list[str]:
+        return list(self._missing_files)
+
+    @property
+    def manifest(self) -> TemplateManifest | None:
+        return self._manifest
+
+    def get_spec(self, name: str) -> TemplateSpec | None:
+        return self._templates.get(name)
+
     def register_template(
         self,
         name: str,
         image: np.ndarray,
         threshold: float = 0.85,
         roi: tuple[float, float, float, float] | None = None,
+        description: str = "",
     ) -> None:
         if not name or not name.strip():
             raise ValueError("Template name must not be blank")
@@ -99,15 +167,42 @@ class TemplateMatcher:
             image_gray=gray,
             threshold=threshold,
             roi=roi,
+            description=description,
         )
+
+    @staticmethod
+    def load_manifest(manifest_path: Path) -> TemplateManifest:
+        """Strictly loads and validates a templates.json manifest file."""
+        return TemplateManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
 
     def load_templates_from_dir(
         self,
         templates_dir: Path,
         default_threshold: float = 0.85,
     ) -> int:
+        """
+        Loads templates from [templates_dir].
+        - If templates.json exists, loads entries according to its thresholds & ROIs,
+          safely skipping missing image files (recorded in missing_files).
+        - If templates.json is absent, falls back to loading any image files in the directory.
+        - Safely degrades to 0 loaded templates if the directory is missing, empty, or malformed.
+        """
+        self._missing_files.clear()
+        self._manifest = None
+
         if not templates_dir.exists() or not templates_dir.is_dir():
             return 0
+
+        manifest_path = templates_dir / MANIFEST_FILENAME
+        if manifest_path.is_file():
+            try:
+                manifest = self.load_manifest(manifest_path)
+            except (OSError, ValidationError, ValueError) as exc:
+                logger.warning("Failed to parse %s, degrading safely: %s", manifest_path, exc)
+                return 0
+            self._manifest = manifest
+            return self._load_from_manifest(templates_dir, manifest)
+
         loaded = 0
         for file_path in sorted(templates_dir.iterdir()):
             if not file_path.is_file():
@@ -121,6 +216,35 @@ class TemplateMatcher:
                 name=file_path.stem,
                 image=img,
                 threshold=default_threshold,
+            )
+            loaded += 1
+        return loaded
+
+    def _load_from_manifest(self, templates_dir: Path, manifest: TemplateManifest) -> int:
+        base_resolved = templates_dir.resolve()
+        loaded = 0
+        for entry in manifest.templates:
+            if not entry.enabled:
+                continue
+            candidate = (templates_dir / entry.file).resolve()
+            if not candidate.is_relative_to(base_resolved):
+                logger.warning("Skipping unsafe template path outside templates_dir: %s", entry.file)
+                self._missing_files.append(entry.file)
+                continue
+            if not candidate.is_file():
+                self._missing_files.append(entry.file)
+                continue
+            img = decode_image_bytes(candidate.read_bytes())
+            if img is None:
+                logger.warning("Failed to decode template image %s", candidate)
+                self._missing_files.append(entry.file)
+                continue
+            self.register_template(
+                name=entry.name,
+                image=img,
+                threshold=entry.threshold,
+                roi=entry.roi,
+                description=entry.description,
             )
             loaded += 1
         return loaded

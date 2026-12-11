@@ -22,7 +22,7 @@ from app.schemas import (
 )
 from app.storage.state_store import StateStore
 from app.vision.template_matcher import TemplateMatcher
-from app.vision.vlm_fallback import VlmFallbackProvider
+from app.vision.vlm_fallback import VlmFallbackProvider, build_vlm_fallback
 
 
 def create_app(
@@ -33,6 +33,7 @@ def create_app(
 ) -> FastAPI:
     cfg = settings or Settings()
     matcher = template_matcher or TemplateMatcher(templates_dir=cfg.templates_dir)
+    resolved_vlm = vlm_fallback if vlm_fallback is not None else build_vlm_fallback(cfg)
     store_holder: dict[str, StateStore | None] = {"store": state_store}
     machine_holder: dict[str, StateMachine | None] = {"machine": None}
 
@@ -49,12 +50,12 @@ def create_app(
             machine = StateMachine(
                 store=get_store(),
                 settings=cfg,
-                vlm_fallback=vlm_fallback,
+                vlm_fallback=resolved_vlm,
             )
             machine_holder["machine"] = machine
         return machine
 
-    application = FastAPI(title="SimCity Auto Brain", version="0.3.0")
+    application = FastAPI(title="SimCity Auto Brain", version="0.4.0")
     application.state.settings = cfg
     application.state.template_matcher = matcher
 

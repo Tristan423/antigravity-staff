@@ -6,11 +6,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -23,6 +25,7 @@ import com.simcity.agent.capture.CaptureForegroundService
 import com.simcity.agent.capture.FrameCapturer
 import com.simcity.agent.config.AgentPrefs
 import com.simcity.agent.gesture.AgentAccessibilityService
+import com.simcity.agent.overlay.OledShieldOverlay
 import com.simcity.agent.protocol.AgentAction
 import com.simcity.agent.protocol.CaptureOptions
 import com.simcity.agent.runtime.AgentLoopController
@@ -95,7 +98,9 @@ object LocalSelfTestRunner {
 
                 // 1. Capture a single on-demand WebP frame on Dispatchers.IO if MediaProjection is active.
                 val captureSummary = if (CaptureForegroundService.isActive) {
-                    val frame = CaptureForegroundService.captureWebP(CaptureOptions())
+                    val frame = OledShieldOverlay.withCaptureAvoidance {
+                        CaptureForegroundService.captureWebP(CaptureOptions())
+                    }
                     if (frame != null) {
                         val savedFile = FrameCapturer.saveFrameToDisk(
                             context = appContext,
@@ -178,6 +183,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var accessibilityStatusText: TextView
     private lateinit var captureStatusText: TextView
     private lateinit var notificationStatusText: TextView
+    private lateinit var overlayStatusText: TextView
+    private lateinit var oledShieldCheckBox: CheckBox
+    private lateinit var openOverlaySettingsButton: Button
     private lateinit var serverUrlInput: EditText
     private lateinit var apiTokenInput: EditText
     private lateinit var toggleCaptureButton: Button
@@ -217,6 +225,10 @@ class MainActivity : AppCompatActivity() {
         setContentView(buildLayout())
         serverUrlInput.setText(prefs.serverUrl)
         apiTokenInput.setText(prefs.apiToken)
+        oledShieldCheckBox.isChecked = prefs.oledShieldEnabled && OledShieldOverlay.canDrawOverlay(this)
+        if (prefs.oledShieldEnabled && !OledShieldOverlay.canDrawOverlay(this)) {
+            prefs.oledShieldEnabled = false
+        }
         refreshPermissionTexts()
         renderLoopSnapshot(AgentLoopController.snapshotFlow.value)
         renderSelfTestState(LocalSelfTestRunner.stateFlow.value)
@@ -238,6 +250,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         scope.launch {
+            OledShieldOverlay.isShowingFlow.collect {
+                refreshPermissionTexts()
+            }
+        }
+        scope.launch {
             AgentLoopController.snapshotFlow.collect { snapshot ->
                 renderLoopSnapshot(snapshot)
             }
@@ -251,6 +268,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (prefs.oledShieldEnabled && !OledShieldOverlay.canDrawOverlay(this)) {
+            prefs.oledShieldEnabled = false
+            oledShieldCheckBox.isChecked = false
+        }
         refreshPermissionTexts()
         renderLoopSnapshot(AgentLoopController.snapshotFlow.value)
     }
@@ -296,6 +317,43 @@ class MainActivity : AppCompatActivity() {
             }
         }
         root.addView(toggleCaptureButton)
+
+        overlayStatusText = statusLabel()
+        root.addView(overlayStatusText)
+        oledShieldCheckBox = CheckBox(this).apply {
+            text = getString(R.string.label_oled_shield_toggle)
+            setOnCheckedChangeListener { buttonView, checked ->
+                if (!checked) {
+                    prefs.oledShieldEnabled = false
+                    uiScope?.launch { OledShieldOverlay.hide() }
+                    refreshPermissionTexts()
+                    return@setOnCheckedChangeListener
+                }
+                if (!OledShieldOverlay.canDrawOverlay(this@MainActivity)) {
+                    buttonView.isChecked = false
+                    prefs.oledShieldEnabled = false
+                    Toast.makeText(
+                        this@MainActivity,
+                        "开启 OLED 浮层需先授予悬浮窗权限（关闭本开关则无需该权限）",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    refreshPermissionTexts()
+                    return@setOnCheckedChangeListener
+                }
+                prefs.oledShieldEnabled = true
+                refreshPermissionTexts()
+            }
+        }
+        root.addView(oledShieldCheckBox)
+
+        openOverlaySettingsButton = actionButton(getString(R.string.btn_open_overlay_settings)) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName"),
+            )
+            startActivity(intent)
+        }
+        root.addView(openOverlaySettingsButton)
 
         root.addView(sectionTitle("2. 远端大脑配置与循环控制"))
 
@@ -428,6 +486,15 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.btn_stop_capture)
         } else {
             getString(R.string.btn_start_capture)
+        }
+
+        val overlayGranted = OledShieldOverlay.canDrawOverlay(this)
+        val shieldActive = OledShieldOverlay.isShowing
+        overlayStatusText.text = when {
+            shieldActive -> "OLED 防烧屏浮层：已开启覆盖 ✓"
+            overlayGranted && prefs.oledShieldEnabled -> "OLED 防烧屏浮层：已就绪（循环运行时自动覆盖） ✓"
+            overlayGranted -> "悬浮窗权限：已授予 ✓（浮层当前关闭）"
+            else -> "悬浮窗权限：未授予（可选，仅启用 OLED 浮层时需要）"
         }
     }
 
