@@ -11,6 +11,8 @@
     <string name="btn_start_capture">授权并启动录屏服务</string>
     <string name="btn_stop_capture">停止录屏服务</string>
     <string name="btn_save_config">保存后端配置</string>
+    <string name="btn_start_remote_loop">启动远端自动化循环</string>
+    <string name="btn_stop_remote_loop">停止远端自动化循环</string>
     <string name="btn_local_drag_test">本地 5 秒延迟拖拽测试</string>
     <string name="hint_server_url">后端地址（例：https://your-brain.example.com）</string>
     <string name="hint_api_token">API Bearer Token（仅本地保存）</string>

@@ -25,6 +25,9 @@ import com.simcity.agent.config.AgentPrefs
 import com.simcity.agent.gesture.AgentAccessibilityService
 import com.simcity.agent.protocol.AgentAction
 import com.simcity.agent.protocol.CaptureOptions
+import com.simcity.agent.runtime.AgentLoopController
+import com.simcity.agent.runtime.AgentLoopSnapshot
+import com.simcity.agent.runtime.AgentLoopState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -179,6 +182,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var apiTokenInput: EditText
     private lateinit var toggleCaptureButton: Button
     private lateinit var requestNotificationButton: Button
+    private lateinit var toggleRemoteLoopButton: Button
+    private lateinit var loopStateText: TextView
     private lateinit var localDragTestButton: Button
     private lateinit var selfTestLogText: TextView
 
@@ -213,6 +218,7 @@ class MainActivity : AppCompatActivity() {
         serverUrlInput.setText(prefs.serverUrl)
         apiTokenInput.setText(prefs.apiToken)
         refreshPermissionTexts()
+        renderLoopSnapshot(AgentLoopController.snapshotFlow.value)
         renderSelfTestState(LocalSelfTestRunner.stateFlow.value)
     }
 
@@ -232,6 +238,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         scope.launch {
+            AgentLoopController.snapshotFlow.collect { snapshot ->
+                renderLoopSnapshot(snapshot)
+            }
+        }
+        scope.launch {
             LocalSelfTestRunner.stateFlow.collect { state ->
                 renderSelfTestState(state)
             }
@@ -241,6 +252,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshPermissionTexts()
+        renderLoopSnapshot(AgentLoopController.snapshotFlow.value)
     }
 
     override fun onStop() {
@@ -277,6 +289,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(captureStatusText)
         toggleCaptureButton = actionButton(getString(R.string.btn_start_capture)) {
             if (CaptureForegroundService.isActive) {
+                AgentLoopController.stop("录屏服务手动停止")
                 CaptureForegroundService.stop(this)
             } else {
                 requestScreenCapture()
@@ -284,7 +297,7 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(toggleCaptureButton)
 
-        root.addView(sectionTitle("2. 远端大脑配置（Phase 3 启用）"))
+        root.addView(sectionTitle("2. 远端大脑配置与循环控制"))
 
         serverUrlInput = EditText(this).apply {
             hint = getString(R.string.hint_server_url)
@@ -302,8 +315,7 @@ class MainActivity : AppCompatActivity() {
 
         root.addView(
             actionButton(getString(R.string.btn_save_config)) {
-                prefs.serverUrl = serverUrlInput.text?.toString().orEmpty()
-                prefs.apiToken = apiTokenInput.text?.toString().orEmpty()
+                saveInputsToPrefs()
                 Toast.makeText(
                     this,
                     "配置已保存（Device ID: ${prefs.deviceId}）",
@@ -311,6 +323,41 @@ class MainActivity : AppCompatActivity() {
                 ).show()
             },
         )
+
+        toggleRemoteLoopButton = actionButton(getString(R.string.btn_start_remote_loop)) {
+            if (AgentLoopController.isRunning) {
+                AgentLoopController.stop("用户手动停止")
+                Toast.makeText(this, "已停止远端自动化循环", Toast.LENGTH_SHORT).show()
+            } else {
+                saveInputsToPrefs()
+                if (!AgentAccessibilityService.isConnected || !CaptureForegroundService.isActive) {
+                    Toast.makeText(
+                        this,
+                        "请先开启无障碍服务并授权录屏服务",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return@actionButton
+                }
+                val started = AgentLoopController.start(this)
+                if (started) {
+                    Toast.makeText(this, "远端循环已启动，请切入游戏", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(
+                        this,
+                        AgentLoopController.snapshotFlow.value.statusMessage,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+        root.addView(toggleRemoteLoopButton)
+
+        loopStateText = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        root.addView(loopStateText)
 
         root.addView(sectionTitle("3. 独立手势与截屏自测（无需后端）"))
 
@@ -349,6 +396,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun saveInputsToPrefs() {
+        prefs.serverUrl = serverUrlInput.text?.toString().orEmpty()
+        prefs.apiToken = apiTokenInput.text?.toString().orEmpty()
+    }
+
     private fun refreshPermissionTexts() {
         val accConnected = AgentAccessibilityService.isConnected
         accessibilityStatusText.text = if (accConnected) {
@@ -376,6 +428,21 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.btn_stop_capture)
         } else {
             getString(R.string.btn_start_capture)
+        }
+    }
+
+    private fun renderLoopSnapshot(snapshot: AgentLoopSnapshot) {
+        val running = AgentLoopController.isRunning || snapshot.state != AgentLoopState.IDLE
+        toggleRemoteLoopButton.text = if (running) {
+            getString(R.string.btn_stop_remote_loop)
+        } else {
+            getString(R.string.btn_start_remote_loop)
+        }
+        loopStateText.text = buildString {
+            appendLine("状态机: ${snapshot.state.name}")
+            appendLine("Device ID: ${prefs.deviceId} | Seq: ${snapshot.seqId}")
+            appendLine("最近状态: ${snapshot.lastStateLabel} | 连续失败: ${snapshot.consecutiveFailures}")
+            append("详情: ${snapshot.statusMessage}")
         }
     }
 
