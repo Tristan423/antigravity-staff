@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import cv2
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -16,13 +18,17 @@ from app.storage.state_store import StateStore
 from app.vision.template_matcher import TemplateMatcher
 
 
-def _meta_json(seq_id: int = 1, device_id: str = "pixel-simcity-01") -> str:
+def _meta_json(
+    seq_id: int = 1,
+    device_id: str = "pixel-simcity-01",
+    timestamp_ms: int = 1765440000000,
+) -> str:
     return json.dumps(
         {
             "protocol_version": "1.0",
             "device_id": device_id,
             "seq_id": seq_id,
-            "timestamp_ms": 1765440000000,
+            "timestamp_ms": timestamp_ms,
             "screen": {
                 "phys_w": 1080,
                 "phys_h": 2400,
@@ -175,4 +181,161 @@ def test_tick_rejects_missing_or_invalid_meta_with_422() -> None:
         files={"meta": (None, '{"protocol_version":"9.9"}', "application/json")},
     )
     assert invalid.status_code == 422
+    store.close()
+
+
+def test_debug_save_frames_disabled_by_default_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("DEBUG_SAVE_FRAMES_DIR", raising=False)
+    monkeypatch.delenv("DEBUG_SAVE_FRAMES_MAX", raising=False)
+    webp_bytes, _ = _synthetic_popup_frame_and_template()
+    write_calls: list[Path] = []
+
+    def _forbid_write(self: Path, _data: bytes) -> int:
+        write_calls.append(self)
+        raise AssertionError("Should not write any file when DEBUG_SAVE_FRAMES_DIR is empty")
+
+    monkeypatch.setattr(Path, "write_bytes", _forbid_write)
+
+    store = StateStore(":memory:")
+    settings = Settings(api_token="debug-token", db_path=":memory:")
+    assert settings.debug_save_frames_dir == ""
+    assert settings.debug_save_frames_max == 50
+
+    app = create_app(settings=settings, state_store=store)
+    client = TestClient(app)
+    resp = client.post(
+        "/v1/agent/tick",
+        headers={"Authorization": "Bearer debug-token"},
+        files={
+            "meta": (None, _meta_json(seq_id=1, timestamp_ms=1765440000111), "application/json"),
+            "frame": ("frame.webp", webp_bytes, "image/webp"),
+        },
+    )
+    assert resp.status_code == 200
+    assert write_calls == []
+    store.close()
+
+
+def test_debug_save_frames_writes_raw_webp_and_enforces_max_cap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    webp_bytes, _ = _synthetic_popup_frame_and_template()
+    samples_dir = tmp_path / "nested" / "samples"
+    monkeypatch.setenv("DEBUG_SAVE_FRAMES_DIR", str(samples_dir))
+    monkeypatch.setenv("DEBUG_SAVE_FRAMES_MAX", "2")
+    settings = Settings(api_token="debug-token", db_path=":memory:")
+    assert settings.debug_save_frames_dir == str(samples_dir)
+    assert settings.debug_save_frames_max == 2
+
+    store = StateStore(":memory:")
+    app = create_app(
+        settings=settings,
+        state_store=store,
+    )
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer debug-token"}
+
+    # Invalid / non-image frame bytes should be ignored and not consume sample slots.
+    corrupt = client.post(
+        "/v1/agent/tick",
+        headers=headers,
+        files={
+            "meta": (None, _meta_json(seq_id=1, timestamp_ms=1765440000001), "application/json"),
+            "frame": ("frame.webp", b"not-a-valid-webp", "image/webp"),
+        },
+    )
+    assert corrupt.status_code == 200
+    assert not samples_dir.exists()
+
+    # Valid frame #1 -> written verbatim.
+    r1 = client.post(
+        "/v1/agent/tick",
+        headers=headers,
+        files={
+            "meta": (None, _meta_json(seq_id=2, device_id="pixel-01", timestamp_ms=1765440000002), "application/json"),
+            "frame": ("frame.webp", webp_bytes, "image/webp"),
+        },
+    )
+    assert r1.status_code == 200
+    expected_1 = samples_dir / "pixel-01_2_1765440000002.webp"
+    assert expected_1.is_file()
+    assert expected_1.read_bytes() == webp_bytes
+
+    # Duplicate seq_id=2 must not write another sample.
+    dup = client.post(
+        "/v1/agent/tick",
+        headers=headers,
+        files={
+            "meta": (None, _meta_json(seq_id=2, device_id="pixel-01", timestamp_ms=1765440000999), "application/json"),
+            "frame": ("frame.webp", webp_bytes, "image/webp"),
+        },
+    )
+    assert dup.status_code == 200
+    assert len(list(samples_dir.glob("*.webp"))) == 1
+
+    # Valid frame #2 with unsafe device_id characters -> sanitized inside samples_dir.
+    r2 = client.post(
+        "/v1/agent/tick",
+        headers=headers,
+        files={
+            "meta": (None, _meta_json(seq_id=3, device_id="../evil/dev", timestamp_ms=1765440000003), "application/json"),
+            "frame": ("frame.webp", webp_bytes, "image/webp"),
+        },
+    )
+    assert r2.status_code == 200
+    saved_files = sorted(p.name for p in samples_dir.glob("*.webp"))
+    assert len(saved_files) == 2
+    assert "evil_dev_3_1765440000003.webp" in saved_files
+
+    # Valid frame #3 exceeds DEBUG_SAVE_FRAMES_MAX=2 -> stops writing, endpoint still succeeds.
+    r3 = client.post(
+        "/v1/agent/tick",
+        headers=headers,
+        files={
+            "meta": (None, _meta_json(seq_id=4, device_id="pixel-01", timestamp_ms=1765440000004), "application/json"),
+            "frame": ("frame.webp", webp_bytes, "image/webp"),
+        },
+    )
+    assert r3.status_code == 200
+    assert sorted(p.name for p in samples_dir.glob("*.webp")) == saved_files
+    store.close()
+
+
+def test_debug_save_frames_io_error_does_not_interrupt_tick(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    webp_bytes, _ = _synthetic_popup_frame_and_template()
+    # Point DEBUG_SAVE_FRAMES_DIR at a regular file so mkdir/iterdir raises OSError.
+    blocking_file = tmp_path / "not_a_directory"
+    blocking_file.write_text("occupied", encoding="utf-8")
+
+    store = StateStore(":memory:")
+    app = create_app(
+        settings=Settings(
+            api_token="debug-token",
+            db_path=":memory:",
+            debug_save_frames_dir=str(blocking_file),
+            debug_save_frames_max=5,
+        ),
+        state_store=store,
+    )
+    client = TestClient(app)
+
+    with caplog.at_level("WARNING"):
+        resp = client.post(
+            "/v1/agent/tick",
+            headers={"Authorization": "Bearer debug-token"},
+            files={
+                "meta": (None, _meta_json(seq_id=1, timestamp_ms=1765440000555), "application/json"),
+                "frame": ("frame.webp", webp_bytes, "image/webp"),
+            },
+        )
+
+    assert resp.status_code == 200
+    TickResponse.model_validate(resp.json())
+    assert any("Failed to save debug frame" in rec.message for rec in caplog.records)
     store.close()
