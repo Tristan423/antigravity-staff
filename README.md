@@ -7,10 +7,11 @@
 - `android-agent/`：Kotlin 薄壳执行终端（Gradle 8.9 / AGP 8.7.3 / Kotlin 2.0.21，MinSDK 26 / TargetSDK 35）
   - Android 14+ 合规 `MediaProjection` 按需单帧 WebP 采集（复用单次 Token，支持横竖屏就地 `resize`）
   - API 26+ `continueStroke` 三阶段贝塞尔拖拽与归一化坐标映射
-  - 状态机循环（指数退避、HTTP 401/403 立即停机）、离线 5 秒延迟自测与可选 OLED 纯黑防烧屏浮层
+  - 状态机循环（指数退避、HTTP 401/403 立即停机）、连接体检卡片、抓帧自动避让悬浮状态胶囊、5 秒单次采图上传、最新帧缩略图与最近 20 条回执历史、离线 5 秒延迟自测与可选 OLED 纯黑防烧屏浮层
 - `python-brain/`：FastAPI 决策与状态服务（Python 3.11+，Pydantic v2 + SQLite + OpenCV）
-  - `GET /health`、`POST /v1/agent/tick`（Bearer 鉴权、`seq_id` 幂等保护）
+  - `GET /health`、`GET /v1/status`（Bearer 鉴权体检）、`POST /v1/agent/tick`（Bearer 鉴权、`seq_id` 幂等保护与可选 `DEBUG_SAVE_FRAMES_DIR` 样张落盘）
   - P0–P4 决策优先级树、连续未知死锁保护、可配置 OpenAI 兼容 VLM 兜底适配器与 `templates.json` 模板清单加载
+- `AGENTS.md`：双代理调控与 Google Drive 三文件协作规范
 - `.github/workflows/build-apk.yml`：Python 单测与 Android 单测 / Debug APK 自动构建流水线
 
 ## 2. 本地验证
@@ -54,6 +55,7 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 | `HOST` / `PORT` | 否 | 建议仅监听 `127.0.0.1:8000`，由反向代理对外暴露 HTTPS |
 | `VLM_API_BASE_URL` / `VLM_API_KEY` | 否 | 可选 OpenAI 兼容多模态兜底接口（连续 `>= 3` 轮 `UNKNOWN` 时触发）；任一留空时保持安全 `NoopVlmFallback` 不外发请求 |
 | `VLM_MODEL` / `VLM_TIMEOUT_SEC` / `VLM_MIN_INTERVAL_SEC` | 否 | 默认 `gpt-4o-mini` / `10.0`s / `60.0`s 每设备限流 |
+| `DEBUG_SAVE_FRAMES_DIR` / `DEBUG_SAVE_FRAMES_MAX` | 否 | 可选同源 720p WebP 样张落盘目录（默认空关闭）与目录内 `.webp` 上限（默认 `50` 张防爆盘） |
 
 ### 3.2 启动服务与 HTTPS 建议
 
@@ -68,7 +70,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 
 ### 3.3 更换 VPS 一键部署与迁移（Debian 12+）
 
-仓库提供幂等脚本 [`python-brain/scripts/deploy_vps.sh`](python-brain/scripts/deploy_vps.sh)，自动安装系统依赖与 Caddy、配置 `127.0.0.1:8000` 的 `simcity-brain.service`，并以默认 `HTTPS_PORT=8443` + 严格路径白名单（仅放行 `GET/HEAD /health` 与 `POST /v1/agent/tick`，其余 `abort`）暴露 HTTPS。
+仓库提供幂等脚本 [`python-brain/scripts/deploy_vps.sh`](python-brain/scripts/deploy_vps.sh)，自动安装系统依赖与 Caddy、配置 `127.0.0.1:8000` 的 `simcity-brain.service`，并以默认 `HTTPS_PORT=8443` + 严格路径白名单（放行 `GET/HEAD /health`、`GET/HEAD /v1/status`、`POST /v1/agent/tick`，并预留后续 Web 控制台 `/console` 与 Bearer 鉴权 `/v1/admin/*`，其余路径一律 `abort`）暴露 HTTPS。
 
 ```bash
 # 1) 全新部署（自动探测公网 IPv4 拼装 *.sslip.io 域名，并生成随机 API_TOKEN）
@@ -87,28 +89,33 @@ sudo systemctl restart simcity-brain
 
 > 重复执行脚本时，若 `python-brain/.env` 已存在则默认保留原有配置不覆盖；已有非空 `/etc/caddy/Caddyfile` 会在写入前自动备份为带时间戳的 `.bak` 文件。请确保 VPS 防火墙放行 TCP `80`（ACME 自动签发证书）与 `${HTTPS_PORT}`（默认 `8443`）。
 
-## 4. Android 实机权限开启清单（含 Android 14+ 关键项）
+## 4. Android 实机权限开启清单与观测工具
 
 1. **解锁“受限设置”（Android 13 / 14+ 侧载 APK 必做）**：
    - 安装 `app-debug.apk` 后，若系统设置中无障碍开关呈灰色并提示“受限设置”，进入 **设置 → 应用 → SimCity Agent → 右上角 `⋮` 菜单 → 允许受限设置**（验证锁屏密码），再返回无障碍开启。
 2. **无障碍服务（必需）**：
    - **设置 → 无障碍 → 已下载的应用 → 开启 `SimCity Agent Gesture Service`**（仅监听 `typeWindowStateChanged` 并用于注入归一化手势）。
 3. **通知权限（Android 13+ 建议）**：
-   - 在 App 内点击“授予通知权限”，确保前台服务与状态机提示正常显示。
+   - 在 App 内点击“授予通知权限”，确保前台服务常驻通知实时摘要（seq、分辨率与横/竖屏、KB、HTTP 状态码、耗时及下次等待时间）正常显示。
 4. **屏幕录制授权（必需，Android 14+ 避坑）**：
    - 点击“授权并启动录屏服务”后，在系统弹窗中务必选择 **“整个屏幕（Entire screen）”**，切勿选择“单个应用”，否则切入游戏后无法采集游戏画面。
    - 授权期间单次 Token 长期复用；若锁屏或系统通知栏手动中止录屏，App 会自动停止循环，重新点击授权即可恢复。
-5. **悬浮窗权限与 OLED 防烧屏浮层（可选）**：
-   - 仅当需要开启 **“启用 OLED 全黑防烧屏浮层”** 时，才需点击“打开悬浮窗权限设置”授予 `SYSTEM_ALERT_WINDOW`。
-   - 保持该开关关闭时，App 绝不强制索要悬浮窗权限；开启后抓帧前自动主线程隐藏浮层并等待 `60ms` 避让，抓帧结束在 `finally` 中立即恢复。
+5. **悬浮窗权限、OLED 浮层与悬浮状态胶囊（可选）**：
+   - 仅当需要开启 **OLED 全黑防烧屏浮层** 或 **悬浮状态胶囊** 时，才需授予 `SYSTEM_ALERT_WINDOW`；两项均可独立开关，关闭或未授权时绝不阻塞主流程。
+   - 开启后每次抓帧前会在主线程**同步隐藏两层浮层并等待 `60ms`**，抓帧结束后在 `finally` 中立即恢复并刷新状态，确保游戏截图零污染。
 6. **电池优化白名单（长时挂机建议）**：
    - **设置 → 应用 → SimCity Agent → 电池 → 不受限制**，防止息屏或移动网络切换时被系统后台查杀。
+
+### 4.1 连接体检、状态胶囊与 5 秒单次采图
+
+- **顶部连接状态卡**：实时展示解析后的目标 Host（URL 非法时标红）、前 4 后 4 位脱敏 Token 掩码与状态灯；点击 **“一键测试连接”** 将在 `Dispatchers.IO` 依次探测 `GET /health`（测 RTT 与 TLS/端口可达性）和 `GET /v1/status`（精确区分 401/403 鉴权失败与全链路正常，并展示已启用模板数及 `saved_frames_count`）。点击 **“打开服务端控制台”** 可直接用系统浏览器打开 `<baseUrl>/console`。
+- **5 秒后单次采图上传**：授权录屏并配置 URL/Token 后，点击该按钮并在 5 秒内切入游戏，应用级协程将自动执行一次“避让隐藏 → 抓帧 → 上传 `/v1/agent/tick`”，回执同步显示在状态胶囊、通知栏、主页缩略图（标注宽×高与横/竖屏，便于一眼识别废片）及最近 20 条历史中，**不执行屏幕点击/拖拽动作也不进入长循环**，适合零风险补采 720p 游戏样张。
 
 ## 5. `assets/templates/` 截图采集与命名规范
 
 ### 5.1 基准分辨率与采集方法
 
-1. 在真机上开启录屏服务，切入《模拟城市：我是市长》（横屏），点击 App 内的 **“本地 5 秒延迟拖拽测试”** 或从 `Android/data/com.simcity.agent/files/captures/selftest_*.webp` 导出实机按需采帧原图（默认长边 `<= 720px`，典型横屏分辨率为 `720x324`）。
+1. 在真机上开启录屏服务，切入《模拟城市：我是市长》（横屏），可使用 App 内的 **“5 秒后单次采图上传”**（配合服务端 `DEBUG_SAVE_FRAMES_DIR` 直接将 720p WebP 样张落盘至 VPS）或 **“本地 5 秒延迟拖拽测试”**（`Android/data/com.simcity.agent/files/captures/selftest_*.webp`）获取同源采帧原图（默认长边 `<= 720px`，典型横屏分辨率为 `720x324`）。
 2. **务必直接基于 720p 采帧图裁切 UI 图标模板**（存为 `.png`），不要从 1080p/2K 原始系统截屏直接裁切，避免模板与运行帧尺度不一致导致匹配得分偏低。
 3. 将裁切好的模板图片放入 `python-brain/assets/templates/`，并在 [`python-brain/assets/templates/templates.json`](python-brain/assets/templates/templates.json) 中核对文件名、阈值与可选归一化 `roi: [x1, y1, x2, y2]`。
 

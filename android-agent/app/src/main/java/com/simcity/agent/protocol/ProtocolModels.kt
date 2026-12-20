@@ -39,6 +39,26 @@ data class HealthResponse(
 }
 
 @Serializable
+data class StatusResponse(
+    val status: String = "ok",
+    @SerialName("protocol_version") val protocolVersion: String = PROTOCOL_VERSION,
+    @SerialName("enabled_templates_count") val enabledTemplatesCount: Int = 0,
+    @SerialName("debug_save_frames_enabled") val debugSaveFramesEnabled: Boolean = false,
+    @SerialName("saved_frames_count") val savedFramesCount: Int = 0,
+    @SerialName("server_time_ms") val serverTimeMs: Long = 0L,
+) {
+    init {
+        require(status.isNotBlank()) { "status must not be blank" }
+        require(protocolVersion == PROTOCOL_VERSION) {
+            "Unsupported protocol_version: $protocolVersion"
+        }
+        require(enabledTemplatesCount >= 0) { "enabled_templates_count must be non-negative" }
+        require(savedFramesCount >= 0) { "saved_frames_count must be non-negative" }
+        require(serverTimeMs >= 0L) { "server_time_ms must be non-negative" }
+    }
+}
+
+@Serializable
 enum class ActionExecutionStatus {
     OK,
     CANCELLED,

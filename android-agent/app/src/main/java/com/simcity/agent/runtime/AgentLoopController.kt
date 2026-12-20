@@ -7,7 +7,10 @@ import com.simcity.agent.capture.CaptureForegroundService
 import com.simcity.agent.capture.FrameCapturer
 import com.simcity.agent.config.AgentPrefs
 import com.simcity.agent.gesture.AgentAccessibilityService
+import com.simcity.agent.overlay.CaptureOverlayCoordinator
+import com.simcity.agent.overlay.HudTone
 import com.simcity.agent.overlay.OledShieldOverlay
+import com.simcity.agent.overlay.StatusHudOverlay
 import com.simcity.agent.protocol.ActionExecutionStatus
 import com.simcity.agent.protocol.AgentAction
 import com.simcity.agent.protocol.CaptureOptions
@@ -129,6 +132,13 @@ object AgentLoopController {
 
     fun start(context: Context): Boolean {
         if (isRunning) return false
+        if (SingleShotCaptureRunner.isRunning) {
+            updateSnapshot(
+                state = AgentLoopState.IDLE,
+                message = "启动失败：单次采图任务正在进行，请稍候完成后再启动循环",
+            )
+            return false
+        }
 
         val appContext = context.applicationContext
         val prefs = AgentPrefs(appContext)
@@ -172,7 +182,12 @@ object AgentLoopController {
         loopJob = null
         job?.cancel()
         CaptureForegroundService.onProjectionStoppedListener = null
-        scope.launch { OledShieldOverlay.hide() }
+        scope.launch {
+            OledShieldOverlay.hide()
+            if (StatusHudOverlay.isShowing) {
+                StatusHudOverlay.update("待命 | 已停止", HudTone.IDLE)
+            }
+        }
         val prev = _snapshot.value
         _snapshot.value = prev.copy(
             state = AgentLoopState.IDLE,
@@ -188,7 +203,7 @@ object AgentLoopController {
         deviceId: String,
     ) {
         val prefs = AgentPrefs(appContext)
-        var seqId = 0L
+        var seqId = _snapshot.value.seqId
         var consecutiveFailures = 0
         var captureOptions = CaptureOptions()
         var lastActionResult = LastActionResult(status = ActionExecutionStatus.NONE)
@@ -221,6 +236,7 @@ object AgentLoopController {
                         consecutiveFailures = consecutiveFailures,
                         message = msg,
                     )
+                    StatusHudOverlay.update("权限缺失($missing)", HudTone.ERROR)
                     CaptureForegroundService.updateStatusNotification(msg)
                     return
                 }
@@ -234,8 +250,17 @@ object AgentLoopController {
                     OledShieldOverlay.hide()
                 }
 
-                // 2. CAPTURING (OLED shield avoidance -> delay(60ms) -> captureWebP on Dispatchers.IO -> restore)
-                seqId += 1L
+                // Sync optional lightweight floating StatusHudOverlay (independent toggle).
+                if (prefs.statusHudEnabled && StatusHudOverlay.canDrawOverlay(appContext)) {
+                    if (!StatusHudOverlay.isShowing) {
+                        StatusHudOverlay.show(appContext, "循环运行中...", HudTone.ACTIVE)
+                    }
+                } else if (StatusHudOverlay.isShowing) {
+                    StatusHudOverlay.hide()
+                }
+
+                // 2. CAPTURING (unified overlay avoidance -> delay(60ms) -> captureWebP on Dispatchers.IO -> restore)
+                seqId = prefs.allocateNextSeqId()
                 updateSnapshot(
                     state = AgentLoopState.CAPTURING,
                     seqId = seqId,
@@ -244,9 +269,28 @@ object AgentLoopController {
                     consecutiveFailures = consecutiveFailures,
                     message = "按需抓取单帧 WebP (seq=$seqId)...",
                 )
-                val frame = OledShieldOverlay.withCaptureAvoidance {
+                StatusHudOverlay.update("抓帧中 #$seqId...", HudTone.ACTIVE)
+
+                val frame = CaptureOverlayCoordinator.withCaptureAvoidance {
                     CaptureForegroundService.captureWebP(captureOptions)
                 }
+                val capturedAtMs = System.currentTimeMillis()
+                if (frame != null) {
+                    TickTelemetryStore.updateLatestFrame(
+                        LatestFramePreview(
+                            webpBytes = frame.webpBytes,
+                            captureWidth = frame.captureWidth,
+                            captureHeight = frame.captureHeight,
+                            physWidth = frame.physWidth,
+                            physHeight = frame.physHeight,
+                            rotationDegrees = frame.rotationDegrees,
+                            capturedAtMs = capturedAtMs,
+                            seqId = seqId,
+                            source = TickSource.REMOTE_LOOP,
+                        ),
+                    )
+                }
+
                 val display = FrameCapturer.readDisplaySnapshot(appContext)
                 val screenInfo = if (frame != null) {
                     ScreenInfo(
@@ -274,21 +318,26 @@ object AgentLoopController {
                     protocolVersion = PROTOCOL_VERSION,
                     deviceId = deviceId,
                     seqId = seqId,
-                    timestampMs = System.currentTimeMillis(),
+                    timestampMs = capturedAtMs,
                     screen = screenInfo,
                     batteryPct = readBatteryPct(appContext),
                     lastActionResult = lastActionResult,
                 )
 
                 // 3. UPLOADING (runs on Dispatchers.IO inside ApiClient)
+                val frameBytesSize = frame?.webpBytes?.size ?: 0
+                val frameWidth = frame?.captureWidth ?: 0
+                val frameHeight = frame?.captureHeight ?: 0
                 updateSnapshot(
                     state = AgentLoopState.UPLOADING,
                     seqId = seqId,
                     lastStateLabel = lastStateLabel,
                     lastActionId = lastActionId,
                     consecutiveFailures = consecutiveFailures,
-                    message = "上传 tick #$seqId (${(frame?.webpBytes?.size ?: 0) / 1024} KB)...",
+                    message = "上传 tick #$seqId (${TickSummaryFormatter.formatKbRounded(frameBytesSize)})...",
                 )
+                StatusHudOverlay.update("上传中 #$seqId...", HudTone.ACTIVE)
+
                 val callResult = apiClient.postTick(
                     baseUrl = serverUrl,
                     apiToken = apiToken,
@@ -296,12 +345,28 @@ object AgentLoopController {
                     frameWebp = frame?.webpBytes,
                 )
 
+                val tickFinishedMs = System.currentTimeMillis()
                 val tickResponse = when (callResult) {
                     is TickCallResult.Success -> {
                         consecutiveFailures = 0
                         callResult.response
                     }
                     is TickCallResult.AuthError -> {
+                        val record = TickHistoryRecord(
+                            seqId = seqId,
+                            timestampMs = tickFinishedMs,
+                            source = TickSource.REMOTE_LOOP,
+                            captureWidth = frameWidth,
+                            captureHeight = frameHeight,
+                            frameBytesSize = frameBytesSize,
+                            httpCode = callResult.httpCode,
+                            rttMs = callResult.rttMs,
+                            stateLabel = "AUTH_ERROR",
+                            nextWaitMs = null,
+                            succeeded = false,
+                            summaryNote = callResult.message,
+                        )
+                        TickTelemetryStore.recordTick(record)
                         val msg = "鉴权失败 HTTP ${callResult.httpCode}，已立即停止循环"
                         updateSnapshot(
                             state = AgentLoopState.IDLE,
@@ -311,7 +376,10 @@ object AgentLoopController {
                             consecutiveFailures = consecutiveFailures,
                             message = msg,
                         )
-                        CaptureForegroundService.updateStatusNotification(msg)
+                        StatusHudOverlay.update(TickSummaryFormatter.formatHudReceipt(record), HudTone.ERROR)
+                        CaptureForegroundService.updateStatusNotification(
+                            TickSummaryFormatter.formatNotificationSummary(record),
+                        )
                         return
                     }
                     is TickCallResult.RetryableError -> {
@@ -320,6 +388,21 @@ object AgentLoopController {
                             failureAttempt = consecutiveFailures,
                             random = random,
                         )
+                        val record = TickHistoryRecord(
+                            seqId = seqId,
+                            timestampMs = tickFinishedMs,
+                            source = TickSource.REMOTE_LOOP,
+                            captureWidth = frameWidth,
+                            captureHeight = frameHeight,
+                            frameBytesSize = frameBytesSize,
+                            httpCode = callResult.httpCode,
+                            rttMs = callResult.rttMs,
+                            stateLabel = "RETRY",
+                            nextWaitMs = backoffMs,
+                            succeeded = false,
+                            summaryNote = callResult.message,
+                        )
+                        TickTelemetryStore.recordTick(record)
                         val msg = "网络/服务端异常 (${callResult.message})，${backoffMs}ms 后重试 (#$consecutiveFailures)"
                         updateSnapshot(
                             state = AgentLoopState.BACKOFF_RETRY,
@@ -329,7 +412,10 @@ object AgentLoopController {
                             consecutiveFailures = consecutiveFailures,
                             message = msg,
                         )
-                        CaptureForegroundService.updateStatusNotification("退避重试 #${consecutiveFailures} (${backoffMs / 1000}s)")
+                        StatusHudOverlay.update(TickSummaryFormatter.formatHudReceipt(record), HudTone.WARN)
+                        CaptureForegroundService.updateStatusNotification(
+                            TickSummaryFormatter.formatNotificationSummary(record),
+                        )
                         delay(backoffMs)
                         continue
                     }
@@ -339,6 +425,21 @@ object AgentLoopController {
                             failureAttempt = consecutiveFailures,
                             random = random,
                         )
+                        val record = TickHistoryRecord(
+                            seqId = seqId,
+                            timestampMs = tickFinishedMs,
+                            source = TickSource.REMOTE_LOOP,
+                            captureWidth = frameWidth,
+                            captureHeight = frameHeight,
+                            frameBytesSize = frameBytesSize,
+                            httpCode = callResult.httpCode,
+                            rttMs = callResult.rttMs,
+                            stateLabel = "CLIENT_ERR",
+                            nextWaitMs = backoffMs,
+                            succeeded = false,
+                            summaryNote = callResult.message,
+                        )
+                        TickTelemetryStore.recordTick(record)
                         val msg = "请求响应异常 (${callResult.message})，${backoffMs}ms 后重试"
                         updateSnapshot(
                             state = AgentLoopState.BACKOFF_RETRY,
@@ -348,14 +449,42 @@ object AgentLoopController {
                             consecutiveFailures = consecutiveFailures,
                             message = msg,
                         )
+                        StatusHudOverlay.update(TickSummaryFormatter.formatHudReceipt(record), HudTone.WARN)
+                        CaptureForegroundService.updateStatusNotification(
+                            TickSummaryFormatter.formatNotificationSummary(record),
+                        )
                         delay(backoffMs)
                         continue
                     }
                 }
 
+                val successCall = callResult as TickCallResult.Success
                 captureOptions = tickResponse.captureOptions
                 lastStateLabel = tickResponse.stateLabel
                 lastActionId = tickResponse.actionId
+                val sleepMs = LoopSchedulingMath.computeSleepDelayMs(
+                    nextTickDelayMs = tickResponse.nextTickDelayMs,
+                    actions = tickResponse.actions,
+                )
+
+                val successRecord = TickHistoryRecord(
+                    seqId = seqId,
+                    timestampMs = tickFinishedMs,
+                    source = TickSource.REMOTE_LOOP,
+                    captureWidth = frameWidth,
+                    captureHeight = frameHeight,
+                    frameBytesSize = frameBytesSize,
+                    httpCode = successCall.httpCode,
+                    rttMs = successCall.rttMs,
+                    stateLabel = lastStateLabel,
+                    nextWaitMs = sleepMs,
+                    succeeded = true,
+                )
+                TickTelemetryStore.recordTick(successRecord)
+                StatusHudOverlay.update(TickSummaryFormatter.formatHudReceipt(successRecord), HudTone.OK)
+                CaptureForegroundService.updateStatusNotification(
+                    TickSummaryFormatter.formatNotificationSummary(successRecord),
+                )
 
                 // 4. EXECUTING
                 updateSnapshot(
@@ -365,9 +494,6 @@ object AgentLoopController {
                     lastActionId = lastActionId,
                     consecutiveFailures = 0,
                     message = "执行 ${tickResponse.stateLabel} (${tickResponse.actions.size} 步)...",
-                )
-                CaptureForegroundService.updateStatusNotification(
-                    "执行 ${tickResponse.stateLabel} (seq=$seqId)",
                 )
 
                 val execStartedMs = SystemClock.elapsedRealtime()
@@ -416,15 +542,12 @@ object AgentLoopController {
                         consecutiveFailures = 0,
                         message = msg,
                     )
+                    StatusHudOverlay.update("无障碍断开，已停机", HudTone.ERROR)
                     CaptureForegroundService.updateStatusNotification(msg)
                     return
                 }
 
                 // 5. SLEEPING
-                val sleepMs = LoopSchedulingMath.computeSleepDelayMs(
-                    nextTickDelayMs = tickResponse.nextTickDelayMs,
-                    actions = tickResponse.actions,
-                )
                 val sleepMsg = "休眠 ${sleepMs}ms（状态: $lastStateLabel, 回执: $batchStatus $executedCount/${tickResponse.actions.size}）"
                 updateSnapshot(
                     state = AgentLoopState.SLEEPING,
@@ -434,8 +557,20 @@ object AgentLoopController {
                     consecutiveFailures = 0,
                     message = sleepMsg,
                 )
+                val hasExplicitSleep = tickResponse.actions.any { it is AgentAction.Sleep }
+                if (hasExplicitSleep) {
+                    StatusHudOverlay.update(
+                        "休眠 ${TickSummaryFormatter.formatShortWait(sleepMs)} | #$seqId",
+                        HudTone.SLEEP,
+                    )
+                } else {
+                    StatusHudOverlay.update(
+                        TickSummaryFormatter.formatHudReceipt(successRecord),
+                        HudTone.OK,
+                    )
+                }
                 CaptureForegroundService.updateStatusNotification(
-                    "休眠 ${sleepMs / 1000}s ($lastStateLabel)",
+                    TickSummaryFormatter.formatNotificationSummary(successRecord),
                 )
                 delay(sleepMs)
             }
@@ -451,6 +586,7 @@ object AgentLoopController {
                 consecutiveFailures = consecutiveFailures,
                 message = msg,
             )
+            StatusHudOverlay.update("循环异常停机", HudTone.ERROR)
             CaptureForegroundService.updateStatusNotification(msg)
         } finally {
             OledShieldOverlay.hide()

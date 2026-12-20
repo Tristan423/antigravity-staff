@@ -220,6 +220,10 @@ VLM_API_KEY=
 VLM_MODEL=gpt-4o-mini
 VLM_TIMEOUT_SEC=10.0
 VLM_MIN_INTERVAL_SEC=60.0
+
+# Optional debug frame capture for UI template cropping (leave dir empty to disable)
+DEBUG_SAVE_FRAMES_DIR=
+DEBUG_SAVE_FRAMES_MAX=50
 EOF
         run_root install -m 600 -o "${RUN_USER}" -g "${RUN_GROUP}" "${tmp_env}" "${ENV_FILE}"
         rm -f "${tmp_env}"
@@ -300,16 +304,41 @@ ${site_address} {
         method GET HEAD
         path /health
     }
+    @status {
+        method GET HEAD
+        path /v1/status
+    }
     @tick {
         method POST
         path /v1/agent/tick
+    }
+    # Reserved for Task #3 mobile Web console (/console UI + Bearer-protected /v1/admin/* API).
+    @console {
+        method GET HEAD
+        path /console /console/*
+    }
+    @admin {
+        method GET POST PUT PATCH DELETE OPTIONS
+        path /v1/admin/*
     }
 
     handle @health {
         reverse_proxy 127.0.0.1:${APP_PORT}
     }
 
+    handle @status {
+        reverse_proxy 127.0.0.1:${APP_PORT}
+    }
+
     handle @tick {
+        reverse_proxy 127.0.0.1:${APP_PORT}
+    }
+
+    handle @console {
+        reverse_proxy 127.0.0.1:${APP_PORT}
+    }
+
+    handle @admin {
         reverse_proxy 127.0.0.1:${APP_PORT}
     }
 

@@ -6,6 +6,7 @@ import hmac
 import logging
 import re
 import threading
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from app.schemas import (
     PROTOCOL_VERSION,
     CaptureOptions,
     HealthResponse,
+    StatusResponse,
     TickMeta,
     TickResponse,
 )
@@ -35,6 +37,25 @@ _SAFE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
 def _sanitize_device_id(device_id: str) -> str:
     cleaned = _SAFE_ID_RE.sub("_", device_id).strip("._")
     return cleaned or "device"
+
+
+def _count_saved_webp_frames(save_dir_str: str) -> int:
+    target_dir_str = save_dir_str.strip()
+    if not target_dir_str:
+        return 0
+    try:
+        save_dir = Path(target_dir_str)
+        if not save_dir.is_dir():
+            return 0
+        return sum(
+            1
+            for entry in save_dir.iterdir()
+            if entry.is_file() and entry.suffix.lower() == ".webp"
+        )
+    except OSError as exc:
+        logger.warning("Failed to count saved debug frames in %s: %s", target_dir_str, exc)
+        return 0
+
 
 
 def _maybe_save_debug_frame(
@@ -149,6 +170,21 @@ def create_app(
     def health() -> HealthResponse:
         """Protocol v1 liveness and version check (public, no Bearer token required)."""
         return HealthResponse(status="ok", protocol_version=PROTOCOL_VERSION)
+
+    @application.get("/v1/status", response_model=StatusResponse)
+    def v1_status() -> StatusResponse:
+        """Authenticated read-only status probe protected by /v1/* Bearer auth middleware."""
+        debug_dir = cfg.debug_save_frames_dir.strip()
+        debug_enabled = bool(debug_dir) and cfg.debug_save_frames_max > 0
+        saved_count = _count_saved_webp_frames(debug_dir) if debug_enabled else 0
+        return StatusResponse(
+            status="ok",
+            protocol_version=PROTOCOL_VERSION,
+            enabled_templates_count=len(matcher.template_names),
+            debug_save_frames_enabled=debug_enabled,
+            saved_frames_count=saved_count,
+            server_time_ms=int(time.time() * 1000),
+        )
 
     @application.post("/v1/agent/tick", response_model=TickResponse)
     async def agent_tick(request: Request) -> TickResponse:

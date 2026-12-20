@@ -30,6 +30,23 @@ class HealthResponse(ProtocolBaseModel):
         return value
 
 
+class StatusResponse(ProtocolBaseModel):
+    status: str = Field(default="ok", min_length=1)
+    protocol_version: Literal["1.0"] = PROTOCOL_VERSION
+    enabled_templates_count: int = Field(default=0, ge=0)
+    debug_save_frames_enabled: bool = False
+    saved_frames_count: int = Field(default=0, ge=0)
+    server_time_ms: int = Field(..., ge=0)
+
+    @field_validator("status")
+    @classmethod
+    def _validate_status_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("status must not be blank")
+        return value
+
+
+
 class ActionExecutionStatus(str, Enum):
     OK = "OK"
     CANCELLED = "CANCELLED"
