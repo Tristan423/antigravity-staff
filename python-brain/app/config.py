@@ -35,3 +35,7 @@ class Settings(BaseSettings):
     vlm_model: str = Field(default="gpt-4o-mini")
     vlm_timeout_sec: float = Field(default=10.0, gt=0.0)
     vlm_min_interval_sec: float = Field(default=60.0, ge=0.0)
+
+    # Optional debug frame capture for UI template cropping (disabled when dir is empty).
+    debug_save_frames_dir: str = Field(default="")
+    debug_save_frames_max: int = Field(default=50, ge=0)
