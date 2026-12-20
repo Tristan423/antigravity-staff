@@ -339,3 +339,138 @@ def test_debug_save_frames_io_error_does_not_interrupt_tick(
     TickResponse.model_validate(resp.json())
     assert any("Failed to save debug frame" in rec.message for rec in caplog.records)
     store.close()
+
+
+def test_v1_status_enforces_bearer_auth() -> None:
+    store = StateStore(":memory:")
+    app = create_app(
+        settings=Settings(api_token="status-secret", db_path=":memory:"),
+        state_store=store,
+    )
+    client = TestClient(app)
+
+    missing = client.get("/v1/status")
+    assert missing.status_code == 401
+
+    wrong = client.get("/v1/status", headers={"Authorization": "Bearer wrong-token"})
+    assert wrong.status_code == 403
+
+    store.close()
+
+    # Server without API_TOKEN must fail closed with 401.
+    store_unconfigured = StateStore(":memory:")
+    app_unconfigured = create_app(
+        settings=Settings(api_token="", db_path=":memory:"),
+        state_store=store_unconfigured,
+    )
+    client_unconfigured = TestClient(app_unconfigured)
+    assert (
+        client_unconfigured.get(
+            "/v1/status",
+            headers={"Authorization": "Bearer anything"},
+        ).status_code
+        == 401
+    )
+    store_unconfigured.close()
+
+
+def test_v1_status_reports_templates_and_saved_frames_accurately(tmp_path: Path) -> None:
+    webp_bytes, template_img = _synthetic_popup_frame_and_template()
+    matcher = TemplateMatcher()
+    matcher.register_template("close_x", template_img, threshold=0.90)
+
+    # 1. Disabled by default (DEBUG_SAVE_FRAMES_DIR="") -> debug_save_frames_enabled=False, saved_frames_count=0.
+    store_disabled = StateStore(":memory:")
+    app_disabled = create_app(
+        settings=Settings(
+            api_token="status-secret",
+            db_path=":memory:",
+            debug_save_frames_dir="",
+            debug_save_frames_max=50,
+        ),
+        state_store=store_disabled,
+        template_matcher=matcher,
+    )
+    client_disabled = TestClient(app_disabled)
+    resp_disabled = client_disabled.get(
+        "/v1/status",
+        headers={"Authorization": "Bearer status-secret"},
+    )
+    assert resp_disabled.status_code == 200
+    body_disabled = resp_disabled.json()
+    assert body_disabled["status"] == "ok"
+    assert body_disabled["protocol_version"] == "1.0"
+    assert body_disabled["enabled_templates_count"] == 1
+    assert body_disabled["debug_save_frames_enabled"] is False
+    assert body_disabled["saved_frames_count"] == 0
+    assert isinstance(body_disabled["server_time_ms"], int)
+    assert body_disabled["server_time_ms"] > 0
+    store_disabled.close()
+
+    # 2. Enabled with DEBUG_SAVE_FRAMES_DIR -> tracks exact .webp count and ignores non-webp files.
+    samples_dir = tmp_path / "status_samples"
+    store_enabled = StateStore(":memory:")
+    app_enabled = create_app(
+        settings=Settings(
+            api_token="status-secret",
+            db_path=":memory:",
+            debug_save_frames_dir=str(samples_dir),
+            debug_save_frames_max=10,
+        ),
+        state_store=store_enabled,
+        template_matcher=matcher,
+    )
+    client_enabled = TestClient(app_enabled)
+    headers = {"Authorization": "Bearer status-secret"}
+
+    # Before directory exists -> enabled=True, count=0.
+    before = client_enabled.get("/v1/status", headers=headers)
+    assert before.status_code == 200
+    assert before.json()["debug_save_frames_enabled"] is True
+    assert before.json()["saved_frames_count"] == 0
+
+    for seq_id in (1, 2):
+        tick_resp = client_enabled.post(
+            "/v1/agent/tick",
+            headers=headers,
+            files={
+                "meta": (
+                    None,
+                    _meta_json(seq_id=seq_id, timestamp_ms=1765440000000 + seq_id),
+                    "application/json",
+                ),
+                "frame": ("frame.webp", webp_bytes, "image/webp"),
+            },
+        )
+        assert tick_resp.status_code == 200
+
+    # Non-webp file in same directory must not inflate saved_frames_count.
+    (samples_dir / "README.txt").write_text("ignore me", encoding="utf-8")
+
+    after = client_enabled.get("/v1/status", headers=headers)
+    assert after.status_code == 200
+    body_after = after.json()
+    assert body_after["enabled_templates_count"] == 1
+    assert body_after["debug_save_frames_enabled"] is True
+    assert body_after["saved_frames_count"] == 2
+    store_enabled.close()
+
+    # 3. Non-empty dir with max=0 is treated as disabled -> saved_frames_count=0.
+    store_zero_cap = StateStore(":memory:")
+    app_zero_cap = create_app(
+        settings=Settings(
+            api_token="status-secret",
+            db_path=":memory:",
+            debug_save_frames_dir=str(samples_dir),
+            debug_save_frames_max=0,
+        ),
+        state_store=store_zero_cap,
+        template_matcher=matcher,
+    )
+    client_zero_cap = TestClient(app_zero_cap)
+    resp_zero = client_zero_cap.get("/v1/status", headers=headers)
+    assert resp_zero.status_code == 200
+    assert resp_zero.json()["debug_save_frames_enabled"] is False
+    assert resp_zero.json()["saved_frames_count"] == 0
+    store_zero_cap.close()
+

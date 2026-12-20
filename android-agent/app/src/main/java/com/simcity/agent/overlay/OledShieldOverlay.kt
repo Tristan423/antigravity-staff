@@ -125,29 +125,28 @@ object OledShieldOverlay {
         }
     }
 
+    internal fun isAttachedAndVisibleOnMain(): Boolean {
+        val view = shieldView ?: return false
+        return view.isAttachedToWindow && view.visibility == View.VISIBLE
+    }
+
+    internal fun setVisibleOnMain(visible: Boolean) {
+        val view = shieldView ?: return
+        if (view.isAttachedToWindow) {
+            view.visibility = if (visible) View.VISIBLE else View.GONE
+        }
+    }
+
     /**
-     * Executes [captureBlock] with SPEC Section 3.4 capture avoidance:
-     * main thread View.GONE -> delay(60ms) -> captureBlock() -> finally restore View.VISIBLE.
+     * Executes [captureBlock] with unified capture avoidance (SPEC Section 3.4):
+     * hides both OledShieldOverlay and StatusHudOverlay on main thread (View.GONE) ->
+     * delay(60ms) -> captureBlock() -> finally restores View.VISIBLE.
      */
     suspend fun <T> withCaptureAvoidance(
         settleDelayMs: Long = OledAvoidanceCoordinator.CAPTURE_AVOIDANCE_DELAY_MS,
         captureBlock: suspend () -> T,
     ): T {
-        return OledAvoidanceCoordinator.runWithAvoidance(
-            isShieldAttached = {
-                withContext(Dispatchers.Main.immediate) {
-                    shieldView?.isAttachedToWindow == true
-                }
-            },
-            setShieldVisible = { visible ->
-                withContext(NonCancellable + Dispatchers.Main.immediate) {
-                    shieldView?.let { v ->
-                        if (v.isAttachedToWindow) {
-                            v.visibility = if (visible) View.VISIBLE else View.GONE
-                        }
-                    }
-                }
-            },
+        return CaptureOverlayCoordinator.withCaptureAvoidance(
             settleDelayMs = settleDelayMs,
             captureBlock = captureBlock,
         )
