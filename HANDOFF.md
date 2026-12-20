@@ -1,8 +1,10 @@
-# HANDOFF — 同源样张采集开关（`DEBUG_SAVE_FRAMES_DIR`）
+# HANDOFF — Task #1 只读核验与待命（`DEBUG_SAVE_FRAMES_DIR` 已合入 `main`）
 
-- **分支 / Commit**：`feat/debug-frame-capture` @ `e4d1c22`（基于已合入 PR #5 的 `main`）
-- **单测验证**：`python-brain` `pytest -v` 70 passed（本地 1.49s / CI Python 3.11 0.78s，新增 3 项用例覆盖默认关闭不写盘、环境变量加载、原样 WebP 落盘与 `DEBUG_SAVE_FRAMES_MAX` 上限保护、重复 `seq_id`/无效帧过滤及 I/O 异常降级）；`android-agent` 既有单测与 Debug APK 编译未受破坏
-- **核心交付**：在 `python-brain/app/config.py` 与 `.env.example` 新增 `DEBUG_SAVE_FRAMES_DIR`（默认 `""`）和 `DEBUG_SAVE_FRAMES_MAX`（默认 `50`）；在 `POST /v1/agent/tick` 校验幂等且成功解码有效帧后，加锁自动建目录并将原始 WebP 字节落盘为 `<device_id>_<seq_id>_<timestamp_ms>.webp`（含 `device_id` 路径安全清洗、达到 `.webp` 数量上限自动停写、写入异常仅记录 warning 不中断主流程）。
-- **GitHub Actions 状态**：Run `50632837503` 双 Job 全绿（`python-brain-test` 20s、`android-agent-build` 54s），产物 `simcity-agent-debug-21`（`app-debug.apk`，4,126,621 bytes）已上传。
-- **验收链接**：https://github.com/Tristan423/antigravity-staff/actions/runs/50632837503
-- **阻塞项 / 状态**：无阻塞，已创建 PR 待合入。
+- **任务编号**：Task #1（同源 720p 样张采集开关只读核验；已确认长期遵守《双代理调控管理流程》，将于下次代码 PR 补充 `AGENTS.md`）
+- **分支 / Commit**：`main` @ `3e53969`（合入 `feat/debug-frame-capture` @ `e4d1c22` / `3c94f8f`，无代码改动）
+- **PR 链接**：https://github.com/Tristan423/antigravity-staff/pull/6 （已合入）
+- **单测结果**：`python-brain` `pytest -v` 70 passed（本地 1.57s）；`android-agent` 25 项 JVM 单测与 Debug APK 编译正常
+- **Actions Run**：https://github.com/Tristan423/antigravity-staff/actions/runs/50633229316 （`main` 双 Job 全绿：`python-brain-test` 21s、`android-agent-build` 63s，产物 `simcity-agent-debug-24`）
+- **安全边界核验**：`DEBUG_SAVE_FRAMES_DIR` 默认空不写盘、`DEBUG_SAVE_FRAMES_MAX` 默认 50 上限停写、`device_id` 正则清洗 + `is_relative_to` 防路径穿越、写盘异常仅记 warning 不阻断 `/v1/agent/tick` 均已生效
+- **相对 SPEC 微调**：无协议变更（仅新增服务端可选调试环境变量，未改动 `Protocol v1` 与客户端行为）
+- **阻塞项 / 下一步**：无阻塞，已停机待命；下一步由用户在 VPS 执行 `git pull`、临时开启 `DEBUG_SAVE_FRAMES_DIR` 采集同源 720p WebP 样张后激活 Task #2
