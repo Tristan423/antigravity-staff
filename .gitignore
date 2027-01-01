@@ -51,3 +51,6 @@ build/
 Thumbs.db
 *.swp
 *~
+
+# Private, offline console calibration drafts
+.console/

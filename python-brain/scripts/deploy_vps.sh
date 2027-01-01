@@ -312,7 +312,7 @@ ${site_address} {
         method POST
         path /v1/agent/tick
     }
-    # Reserved for Task #3 mobile Web console (/console UI + Bearer-protected /v1/admin/* API).
+    # Mobile Web console (/console UI + Bearer-protected /v1/admin/* API).
     @console {
         method GET HEAD
         path /console /console/*

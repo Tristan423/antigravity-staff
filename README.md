@@ -10,6 +10,7 @@
   - 状态机循环（指数退避、HTTP 401/403 立即停机）、连接体检卡片、抓帧自动避让悬浮状态胶囊、5 秒单次采图上传、最新帧缩略图与最近 20 条回执历史、离线 5 秒延迟自测与可选 OLED 纯黑防烧屏浮层
 - `python-brain/`：FastAPI 决策与状态服务（Python 3.11+，Pydantic v2 + SQLite + OpenCV）
   - `GET /health`、`GET /v1/status`（Bearer 鉴权体检）、`POST /v1/agent/tick`（Bearer 鉴权、`seq_id` 幂等保护与可选 `DEBUG_SAVE_FRAMES_DIR` 样张落盘）
+  - [手机采图工作台](#42-手机采图工作台task-3)（样张管理、触控裁剪与独立离线回放）
   - P0–P4 决策优先级树、连续未知死锁保护、可配置 OpenAI 兼容 VLM 兜底适配器与 `templates.json` 模板清单加载
 - `AGENTS.md`：双代理调控与 Google Drive 三文件协作规范
 - `.github/workflows/build-apk.yml`：Python 单测与 Android 单测 / Debug APK 自动构建流水线
@@ -70,7 +71,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 
 ### 3.3 更换 VPS 一键部署与迁移（Debian 12+）
 
-仓库提供幂等脚本 [`python-brain/scripts/deploy_vps.sh`](python-brain/scripts/deploy_vps.sh)，自动安装系统依赖与 Caddy、配置 `127.0.0.1:8000` 的 `simcity-brain.service`，并以默认 `HTTPS_PORT=8443` + 严格路径白名单（放行 `GET/HEAD /health`、`GET/HEAD /v1/status`、`POST /v1/agent/tick`，并预留后续 Web 控制台 `/console` 与 Bearer 鉴权 `/v1/admin/*`，其余路径一律 `abort`）暴露 HTTPS。
+仓库提供幂等脚本 [`python-brain/scripts/deploy_vps.sh`](python-brain/scripts/deploy_vps.sh)，自动安装系统依赖与 Caddy、配置 `127.0.0.1:8000` 的 `simcity-brain.service`，并以默认 `HTTPS_PORT=8443` + 严格路径白名单（放行 `GET/HEAD /health`、`GET/HEAD /v1/status`、`POST /v1/agent/tick`，放行 Web 控制台 `/console`、`/console/*` 与 Bearer 鉴权 `/v1/admin/*`，其余路径一律 `abort`）暴露 HTTPS。
 
 ```bash
 # 1) 全新部署（自动探测公网 IPv4 拼装 *.sslip.io 域名，并生成随机 API_TOKEN）
@@ -110,6 +111,19 @@ sudo systemctl restart simcity-brain
 
 - **顶部连接状态卡**：实时展示解析后的目标 Host（URL 非法时标红）、前 4 后 4 位脱敏 Token 掩码与状态灯；点击 **“一键测试连接”** 将在 `Dispatchers.IO` 依次探测 `GET /health`（测 RTT 与 TLS/端口可达性）和 `GET /v1/status`（精确区分 401/403 鉴权失败与全链路正常，并展示已启用模板数及 `saved_frames_count`）。点击 **“打开服务端控制台”** 可直接用系统浏览器打开 `<baseUrl>/console`。
 - **5 秒后单次采图上传**：授权录屏并配置 URL/Token 后，点击该按钮并在 5 秒内切入游戏，应用级协程将自动执行一次“避让隐藏 → 抓帧 → 上传 `/v1/agent/tick`”，回执同步显示在状态胶囊、通知栏、主页缩略图（标注宽×高与横/竖屏，便于一眼识别废片）及最近 20 条历史中，**不执行屏幕点击/拖拽动作也不进入长循环**，适合零风险补采 720p 游戏样张。
+
+### 4.2 手机采图工作台（Task #3）
+
+服务端更新后，点 App 里的「打开服务端控制台」或在手机浏览器访问 `https://<你的服务地址>/console`。已具备该按钮的 App 无需重新安装。页面和脚本从本机服务加载，私有数据由 `/v1/admin/*` 提供。管理操作与 App 共用 `API_TOKEN`，持有它就能查看和删除样张，请勿分享。只通过 HTTPS 或本机回环地址调试，令牌只在当前页面内存中使用，请勿放进网址。
+
+1. **采一张图。** 配置独立的 `DEBUG_SAVE_FRAMES_DIR` 与正数上限。确认保存开启、容量有余、连续循环停止，再用 App 的单次采图切入游戏。刷新后检查缩略图、时间、尺寸和体积。上传成功仅表示服务收到请求，仍需核对新图是否保存。
+2. **整理样张。** 暂停只阻止新图写入，旧样张仍可浏览。单个服务进程（`--workers 1`）内开关立即生效，重启后以环境配置为准。停写时 `/v1/status` 沿用 v1 约定返回 0 张。删除单张会永久移除原图，先检查选中项再确认。
+3. **框选特征。** 选择对应模板，在原图上拖动，或输入原图像素。虚线表示已有搜索区域，选框必须落在其中。界面拒绝纯色和越界框，最小 4 × 4 像素。保存后显示同图得分，此值仅检验裁剪与匹配流程。
+4. **换图回放。** 选择另一张有效样张及一张不应命中的画面，分别核对命中框、计划点击、拖拽方向和 JSON。每次使用新的内存数据库并关闭外部视觉模型，不改变设备序号、计时器或手机画面。现有 P3 在缺少商品模板时可能使用默认坐标，回放会明确提示。看到提示请先补图，勿开启自动循环。
+
+**模板与恢复。** 草稿保存在 `TEMPLATES_DIR/.console/templates.json` 和同目录的带版本 PNG 中。回放叠加草稿，同名草稿优先。在线 `tick` 仍使用原有配置。确认替换时保留原 PNG 和 `before-*.json`，如需恢复，暂停编辑、备份草稿目录，再把目标旧清单复制为该目录的 `templates.json`。定期检查草稿占用，样张数量上限只适用于 WebP。请勿提交私人图片、配置或密钥。
+
+**升级核对。** 记录旧提交，备份配置、Caddyfile、状态库及模板。部署批准的版本并重启单进程服务。使用旧 Caddy 规则时，对照部署脚本核实 `/console`、`/console/*` 和 `/v1/admin/*` 的放行范围，验证配置再重载。确认健康检查成功，未授权管理请求返回 401，手机可以完成上述四步。异常时恢复旧应用版本与代理配置，重启并复查 `/health` 和 `/v1/status`。本次没有数据库迁移。
 
 ## 5. `assets/templates/` 截图采集与命名规范
 
