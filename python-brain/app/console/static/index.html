@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#102f2e">
+  <title>采图工作台 · SimCity Auto</title>
+  <link rel="stylesheet" href="/console/app.css">
+  <script defer src="/console/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32" fill="none">
+        <rect width="32" height="32" rx="9" fill="#acf8cf"/>
+        <path d="M6 23h20M8 21v-8l5-2v10m2 0V7l5 2v12m2 0v-6h2v6" stroke="#123733" stroke-width="2"/>
+      </svg>
+      <b>SimCity Auto</b><span class="spacer"></span>
+      <button id="logout" hidden>断开连接</button>
+    </div>
+  </header>
+  <main class="wrap">
+    <form id="login" class="card" autocomplete="off">
+      <div class="eyebrow">SIMCITY AUTO &nbsp;/&nbsp; CONSOLE</div>
+      <h1>采图工作台</h1>
+      <p>浏览手机上传的样张，框选模板，预览脚本会执行哪些动作。</p>
+      <label for="token">服务端 API Token</label>
+      <input id="token" autocomplete="off" autocapitalize="none" type="password" required placeholder="输入与 App 相同的令牌">
+      <button class="primary">连接工作台</button>
+      <small>令牌仅用于当前页面。刷新或断开连接后需重新输入。</small>
+    </form>
+
+    <section id="workspace" hidden>
+      <div class="bar heading">
+        <div><div class="eyebrow">SIMCITY AUTO</div><h1>采图工作台</h1></div>
+        <span class="spacer"></span>
+        <button id="refresh">↻ &nbsp;刷新</button>
+      </div>
+      <div class="card summary">
+        <div class="bar">
+          <div><strong id="state"></strong><div id="counts"></div></div>
+          <span class="spacer"></span>
+          <button id="toggle"></button>
+        </div>
+        <small id="hint"></small>
+      </div>
+      <div id="empty" class="card" hidden>
+        <h2>还没有可用样张</h2>
+        <p>确认保存已开启，在 App 中点「5 秒后单次采图上传」，再切至游戏画面。上传成功后回到这里刷新。</p>
+      </div>
+      <div id="studio" hidden>
+        <div class="bar"><h2>样张</h2><span id="position"></span></div>
+        <div id="film" aria-label="样张列表"></div>
+        <div class="columns">
+          <article class="card">
+            <div class="bar"><b id="meta"></b><span class="spacer"></span><button class="danger" id="delete">删除此图</button></div>
+            <div id="stage">
+              <canvas id="frame" aria-label="样张原图，在图上拖动框选模板"></canvas>
+              <span id="broken" hidden>无法预览此图，可删除后重新采集。</span>
+            </div>
+            <small id="caption"></small>
+            <div class="row"><button id="clear">清除标记</button><button class="primary" id="replay">离线回放</button></div>
+            <section id="result" hidden>
+              <div class="bar"><h2>离线结果</h2><span class="spacer"></span><b id="decision"></b></div>
+              <p id="warning" hidden></p>
+              <p id="hits"></p>
+              <small>绿色框为命中位置，橙色标记为计划动作。每次用空白会话试跑，不向手机发指令。</small>
+              <details><summary>查看动作 JSON</summary><pre id="json"></pre></details>
+            </section>
+          </article>
+          <aside class="card">
+            <h2>裁剪模板</h2>
+            <label for="name">模板名称</label>
+            <select id="name"></select>
+            <input id="custom" hidden placeholder="小写字母开头，可用数字和下划线" maxlength="48" autocapitalize="none">
+            <small id="roi"></small>
+            <fieldset>
+              <legend>原图像素</legend>
+              <div class="size">
+                <label>X<input id="x" type="number" min="0" inputmode="numeric"></label>
+                <label>Y<input id="y" type="number" min="0" inputmode="numeric"></label>
+                <label>宽<input id="width" type="number" min="4" inputmode="numeric"></label>
+                <label>高<input id="height" type="number" min="4" inputmode="numeric"></label>
+              </div>
+            </fieldset>
+            <button id="save" class="primary" disabled>保存草稿并自检</button>
+            <small id="drafts"></small>
+            <p id="score" role="status" hidden></p>
+          </aside>
+        </div>
+      </div>
+    </section>
+    <div id="message" role="alert" hidden></div>
+    <div id="busy" role="status" hidden>正在处理…</div>
+  </main>
+</body>
+</html>
